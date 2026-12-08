@@ -234,6 +234,15 @@ private fun ListHeader(
     val scheme = MaterialTheme.colorScheme
     val done = state.doneCount
     val total = state.totalCount
+    // 读**已安装包**的 versionName，不是编译期常量 —— 问"现在装的是哪个版本"
+    // 就该回答这个 APK 自己的版本
+    val context = LocalContext.current
+    val versionName = remember(context) {
+        runCatching {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        }.getOrNull().orEmpty()
+    }
     Column(
         Modifier
             .fillMaxWidth()
@@ -243,12 +252,25 @@ private fun ListHeader(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text(
-                    text = "班级巡检",
-                    color = scheme.onPrimary,
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.Bold
-                )
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(
+                        text = "班级巡检",
+                        color = scheme.onPrimary,
+                        fontSize = 24.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    // 版本号挂在标题右边。装到手机上之后最常见的疑问就是
+                    // "这台机器上是哪个版本"，藏进设置页等于没有
+                    if (versionName.isNotEmpty()) {
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "v$versionName",
+                            color = scheme.onPrimary.copy(alpha = 0.6f),
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(bottom = 4.dp)
+                        )
+                    }
+                }
                 Spacer(Modifier.height(4.dp))
                 // 日期本身是入口。做成带底色的胶囊而不是一行灰字：灰字没人会想到能点，
                 // 而周次切换是这个页面唯一的"翻看历史"入口
