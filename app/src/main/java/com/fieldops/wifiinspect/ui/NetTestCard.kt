@@ -57,6 +57,8 @@ import androidx.compose.ui.unit.sp
 import com.fieldops.wifiinspect.data.ProbeStage
 import com.fieldops.wifiinspect.data.RoomInfo
 import com.fieldops.wifiinspect.data.RoomRecord
+import com.fieldops.wifiinspect.data.TermAnchor
+import com.fieldops.wifiinspect.data.TermWeek
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -83,6 +85,13 @@ fun NetTestCard(
     stage: ProbeStage?,
     liveSpeed: Double,
     ssid: String?,
+    /**
+     * 教学周锚点，用来在「测试时间」后面补一个「第几周」。
+     *
+     * 这张卡片是**要进归档图的**（裁剪范围到结论那行为止），所以周次必须长在这里，
+     * 而不是只在主页顶上 —— 学校翻到那张图时才知道是第几周测的。
+     */
+    termAnchor: TermAnchor?,
     /** 历史周只读：按钮整排不画，避免"点了没反应"。见 `InspectionUiState.isCurrentWeek`。 */
     readOnly: Boolean = false,
     onStart: () -> Unit,
@@ -228,11 +237,19 @@ fun NetTestCard(
                 Spacer(Modifier.height(2.dp))
             }
             // 测试时间取落盘的 testedAt，不是"现在几点" —— 截图可能是几天后
-            // 才点归档的，显示当前时间就成了假证据
+            // 才点归档的，显示当前时间就成了假证据。教学周同理：按 **testedAt 那天**
+            // 算，不是按今天、也不是按正在看的那一周
+            val testedAt = net?.testedAt?.takeIf { it > 0L }
+            val testedWeekNo = remember(testedAt, termAnchor) {
+                testedAt?.let { TermWeek.weekNoOf(termAnchor, millisToLocalDate(it)) }
+            }
             Text(
                 text = when {
                     running -> "测试时间 测量中…"
-                    net != null && net.testedAt > 0L -> "测试时间 ${formatStamp(net.testedAt)}"
+                    testedAt != null -> buildString {
+                        append("测试时间 ${formatStamp(testedAt)}")
+                        testedWeekNo?.let { append(" · 第 $it 周") }
+                    }
                     else -> "测试时间 ——"
                 },
                 fontSize = 12.sp,

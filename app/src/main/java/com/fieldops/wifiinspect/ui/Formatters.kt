@@ -3,6 +3,9 @@ package com.fieldops.wifiinspect.ui
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import java.text.SimpleDateFormat
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import java.util.Date
 import java.util.Locale
 
@@ -24,6 +27,15 @@ fun formatTime(millis: Long): String =
  */
 fun formatStamp(millis: Long): String =
     if (millis <= 0L) "" else SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(millis))
+
+/**
+ * 时间戳 → 本地日期。
+ *
+ * **必须走系统时区**：东八区凌晨 1 点的事件，用 UTC 会算成前一天，
+ * 落在上一周的话教学周号就会少一周。
+ */
+fun millisToLocalDate(millis: Long): LocalDate =
+    Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).toLocalDate()
 
 /**
  * 按需降采样解码，避免预览 4000x3000 的原图时 OOM。

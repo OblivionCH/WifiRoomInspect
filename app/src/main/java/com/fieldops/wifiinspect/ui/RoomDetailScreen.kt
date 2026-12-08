@@ -305,6 +305,7 @@ fun RoomDetailScreen(
                     stage = state.netStage,
                     liveSpeed = liveSpeed,
                     ssid = state.wifi.ssid,
+                    termAnchor = state.termAnchor,
                     readOnly = !state.isCurrentWeek,
                     onStart = onRunNetTest,
                     onCancel = onCancelNetTest,
