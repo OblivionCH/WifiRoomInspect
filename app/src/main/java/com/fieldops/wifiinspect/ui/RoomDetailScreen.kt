@@ -115,7 +115,6 @@ fun RoomDetailScreen(
     onPickClass: () -> Unit,
     onRememberSsid: () -> Unit,
     onConnectWifi: () -> Unit,
-    onDisconnectWifi: () -> Unit,
     onArchive: (Uri) -> Unit,
     onCaptureNet: (Bitmap) -> Unit,
     onDeleteShot: (ShotRecord) -> Unit,
@@ -131,7 +130,6 @@ fun RoomDetailScreen(
 
     var previewFile by remember { mutableStateOf<File?>(null) }
     var showAppPicker by remember { mutableStateOf(false) }
-    var showWifiSheet by remember { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<ShotRecord?>(null) }
 
     val appPrefs = remember(context) { TestAppPrefs(context) }
@@ -213,14 +211,12 @@ fun RoomDetailScreen(
     }
 
     /**
-     * 打开 WiFi 选择。
+     * 打开系统 WiFi 列表。
      *
-     * 1.6.2 起优先弹自建的 [WifiPickerSheet] —— 它直接把「本班该连哪个 SSID」
-     * 摆在最上面，一键就能连。系统的 `Settings.Panel.ACTION_WIFI` 退成弹层里
-     * 的兜底入口：自建连接失败、或者要连一个清单里没有的网络时才用它。
+     * 1.7.0 起这只是**兜底**入口：正常路径是卡片里直接点「连接本班 WiFi」
+     * （`WifiNetworkSpecifier`，不用离开 App）。只有在没记录过 SSID、
+     * 或者一键连接失败（目标不在范围 / 用户在系统框里取消了）时才需要它。
      */
-    val openWifiList: () -> Unit = { showWifiSheet = true }
-
     val openSystemWifiList: () -> Unit = {
         val panel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             runCatching { context.startActivity(Intent(Settings.Panel.ACTION_WIFI).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess
@@ -277,7 +273,10 @@ fun RoomDetailScreen(
                     wifi = state.wifi,
                     testApp = testApp,
                     expectedSsid = state.ssidOf(room),
-                    onOpenWifi = openWifiList,
+                    wifiConnecting = state.wifiConnecting,
+                    wifiConnectingSsid = state.wifiConnectingSsid,
+                    onConnectWifi = requestConnect,
+                    onOpenSystemWifi = openSystemWifiList,
                     onOpenTestApp = openTestApp,
                     onChangeApp = { showAppPicker = true },
                     onRefresh = onRefreshWifi,
@@ -381,22 +380,6 @@ fun RoomDetailScreen(
             onDismiss = { showAppPicker = false }
         )
     }
-
-    if (showWifiSheet) {
-        WifiPickerSheet(
-            room = room,
-            state = state,
-            onConnect = requestConnect,
-            onDisconnect = onDisconnectWifi,
-            onRemember = onRememberSsid,
-            onOpenSystemWifi = {
-                showWifiSheet = false
-                openSystemWifiList()
-            },
-            onRefresh = onRefreshWifi,
-            onDismiss = { showWifiSheet = false }
-        )
-    }
 }
 
 // ------------------------------------------------------------------ 顶部
@@ -490,7 +473,10 @@ private fun NetworkCard(
     wifi: WifiState,
     testApp: TestApp?,
     expectedSsid: String?,
-    onOpenWifi: () -> Unit,
+    wifiConnecting: Boolean,
+    wifiConnectingSsid: String?,
+    onConnectWifi: () -> Unit,
+    onOpenSystemWifi: () -> Unit,
     onOpenTestApp: () -> Unit,
     onChangeApp: () -> Unit,
     onRefresh: () -> Unit,
@@ -513,19 +499,20 @@ private fun NetworkCard(
     val needPermissionLink = wifi.connected && wifi.ssid == null && wifi.needsPermission
     val needLocationLink = wifi.connected && wifi.ssid == null && wifi.locationOff
 
-    // 每个班的 SSID 是固定的。记过期望值、当前又连得上，两者不一致就说明走错班了
-    val mismatch = expectedSsid != null &&
-        wifi.ssid != null &&
-        !wifi.ssid.equals(expectedSsid, ignoreCase = true)
+    val current = wifi.ssid
+    // 连对了 = 记过目标、当前能读到名字、且两者相同。
+    // 名字读不到时一律算「没确认」，仍然给连接入口 —— 主动连一次名字就有了
+    val onTarget = expectedSsid != null && current != null && current.equals(expectedSsid, ignoreCase = true)
+    // 能确认连错了（读到了名字但不是本班那个）。名字读不到时不算错，只是没确认
+    val mismatch = expectedSsid != null && current != null && !onTarget
 
     SectionCard("网络连接") {
-        // 状态行只放状态和名字，操作链接挪到下面单独一行 ——
-        // 「授权 + 去开启 + 刷新」三个链接和状态文字挤在一行会溢出。
+        // 状态行：状态 + 网络名 + 两个文字链接。
         //
         // 这里只能有**一个**带 weight 的元素（要么网络名、要么占位 Spacer）。
         // 以前状态文字、网络名、Spacer 三个都带 weight，是按 1:1:1 分剩余宽度，
         // 名字长短一变「刷新」的位置就跟着漂 —— 状态文字给自然宽度，
-        // 让网络名独占剩余空间，刷新才能稳定贴在右边缘。
+        // 让网络名独占剩余空间，链接才能稳定贴在右边缘。
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(7.dp).clip(CircleShape).background(dotColor))
             Spacer(Modifier.width(8.dp))
@@ -536,14 +523,13 @@ private fun NetworkCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            val name = wifi.ssid
-            if (name != null) {
+            if (current != null) {
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = name,
+                    text = current,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
-                    color = scheme.onSurface,
+                    color = if (mismatch) scheme.error else scheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
@@ -551,37 +537,124 @@ private fun NetworkCard(
             } else {
                 Spacer(Modifier.weight(1f))
             }
-            Spacer(Modifier.width(8.dp))
-            LinkAction(text = "刷新", onClick = onRefresh)
+            Spacer(Modifier.width(4.dp))
+            // 系统列表退成兜底：正常路径是下面那个「连接本班 WiFi」，
+            // 不用离开 App；这里只在没记录过 SSID 或一键连接失败时才需要
+            LinkAction(text = "系统列表", onClick = onOpenSystemWifi, compact = true)
+            LinkAction(text = "刷新", onClick = onRefresh, compact = true)
         }
 
-        // 走错班 / 连错 AP：把「应该连哪个」直接摆出来，并给两个动作。
-        // 这是比权限提示更常见的错误 —— 人走错教室，测出来的是别人班的网
-        if (mismatch) {
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = "本班应连「$expectedSsid」，当前是「${wifi.ssid}」",
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                color = scheme.error,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    onClick = onOpenWifi,
-                    modifier = Modifier.height(34.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp)
-                ) {
-                    Text("切换 WiFi", fontSize = 12.sp)
+        // ---- 主动作区 ----
+        // 1.7.0：一键连接直接摊在卡片上，不再藏在弹层后面。
+        //
+        // 分支顺序有讲究：`expectedSsid == null`（没记录）必须排在 `!onTarget` 前面，
+        // 否则「没记录」会被 `!onTarget` 吃掉；而 `onTarget`（连对了）不掉进任何分支，
+        // `when` 作为语句允许没有 else —— 现场不需要点的东西就别出现在界面上
+        when {
+            wifiConnecting -> {
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(15.dp),
+                        strokeWidth = 2.dp,
+                        color = scheme.primary
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "正在连接「${wifiConnectingSsid ?: ""}」… 系统弹框里点「连接」",
+                        fontSize = 12.sp,
+                        color = scheme.primary,
+                        maxLines = 2
+                    )
                 }
-                OutlinedButton(
-                    onClick = onRememberSsid,
-                    modifier = Modifier.height(34.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp)
-                ) {
-                    Text("按当前重记", fontSize = 12.sp)
+            }
+
+            mismatch -> {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "本班应连「$expectedSsid」，当前是「$current」",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = scheme.error,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = onConnectWifi,
+                        modifier = Modifier.height(34.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp)
+                    ) {
+                        Text("连接本班 WiFi", fontSize = 12.sp)
+                    }
+                    OutlinedButton(
+                        onClick = onRememberSsid,
+                        modifier = Modifier.height(34.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp)
+                    ) {
+                        Text("按当前重记", fontSize = 12.sp)
+                    }
+                }
+            }
+
+            // 没记录过目标：只能用系统列表连一次，或者把当前这个记下来
+            expectedSsid == null -> {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "还没有记录本班 WiFi",
+                    fontSize = 12.sp,
+                    color = scheme.onSurfaceVariant
+                )
+                if (current != null) {
+                    Spacer(Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "连一次并测速会自动记住",
+                            fontSize = 11.sp,
+                            color = scheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedButton(
+                            onClick = onRememberSsid,
+                            modifier = Modifier.height(34.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp)
+                        ) {
+                            Text("记为本班", fontSize = 12.sp)
+                        }
+                    }
+                } else {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "点右上角「系统列表」连上本班的网络",
+                        fontSize = 11.sp,
+                        color = scheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            // 记过目标，但没连上 / 名字读不到 —— 给一个主动连的入口。
+            // 条件里重复写 `expectedSsid != null` 是为了让 smart cast 生效
+            // （上一个分支已经排除了 null，但编译器不跨分支推断）
+            expectedSsid != null && !onTarget -> {
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "本班 WiFi：$expectedSsid",
+                        fontSize = 12.sp,
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        onClick = onConnectWifi,
+                        modifier = Modifier.height(34.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp)
+                    ) {
+                        Text("连接本班 WiFi", fontSize = 12.sp)
+                    }
                 }
             }
         }
@@ -622,21 +695,12 @@ private fun NetworkCard(
 
         Spacer(Modifier.height(10.dp))
 
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedButton(
-                onClick = onOpenWifi,
-                modifier = Modifier.weight(1f).height(40.dp),
-                contentPadding = PaddingValues(horizontal = 8.dp)
-            ) {
-                Text("切换 WiFi", fontSize = 13.sp)
-            }
-            OutlinedButton(
-                onClick = onOpenTestApp,
-                modifier = Modifier.weight(1f).height(40.dp),
-                contentPadding = PaddingValues(horizontal = 8.dp)
-            ) {
-                Text("打开测试 App", fontSize = 13.sp)
-            }
+        OutlinedButton(
+            onClick = onOpenTestApp,
+            modifier = Modifier.fillMaxWidth().height(38.dp),
+            contentPadding = PaddingValues(horizontal = 8.dp)
+        ) {
+            Text("打开测试 App", fontSize = 13.sp)
         }
 
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -653,17 +717,25 @@ private fun NetworkCard(
     }
 }
 
-/** 行内文字操作。触控高度按 36dp 给，比裸文字好点，又不占地方。 */
+/**
+ * 行内文字操作。触控高度按 36dp 给，比裸文字好点，又不占地方。
+ *
+ * [compact] 是给「状态行右侧」用的：那里要和网络名挤一行，
+ * 11sp + 6dp 内边距能多腾出十几个 dp 给名字。
+ */
 @Composable
-private fun LinkAction(text: String, onClick: () -> Unit) {
+private fun LinkAction(text: String, onClick: () -> Unit, compact: Boolean = false) {
     Text(
         text = text,
-        fontSize = 12.sp,
+        fontSize = if (compact) 11.sp else 12.sp,
         color = MaterialTheme.colorScheme.primary,
         modifier = Modifier
             .clip(RoundedCornerShape(6.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 8.dp)
+            .padding(
+                horizontal = if (compact) 6.dp else 8.dp,
+                vertical = if (compact) 6.dp else 8.dp
+            )
     )
 }
 
