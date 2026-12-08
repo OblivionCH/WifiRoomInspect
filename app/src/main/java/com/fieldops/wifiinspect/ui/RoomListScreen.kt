@@ -604,8 +604,9 @@ private fun ClassTile(
 
     // 副标题优先显示这个班的 WiFi 名 —— 站在教室门口就能核对"我连的是不是这个班"，
     // 不用点进去才知道。没有记录（还没测过）就退回状态文字。
-    // 1.7.0 起来自 ssidMap（班级级），不再是周期记录里的字段
-    val ssidMatched = expectedSsid != null && currentSsid?.equals(expectedSsid, ignoreCase = true) == true
+    // 1.7.0 起来自 ssidMap（班级级），不再是周期记录里的字段。
+    // 规则和标色都在 [TileLabeling] 里，切换弹层用的是同一份，别再各写一遍
+    val ssidMatched = TileLabeling.isSsidMatched(expectedSsid, currentSsid)
 
     val statusText = when {
         done -> {
@@ -616,7 +617,7 @@ private fun ClassTile(
         testedOnly -> "已测 · 待归档"
         else -> "待巡检"
     }
-    val subtitle = expectedSsid ?: statusText
+    val subtitle = TileLabeling.subtitleOf(expectedSsid, statusText)
     // 和当前连着的 WiFi 一致就用主色标出来。不做"不一致就标红" ——
     // 连着别的班时 47 个格子全红，反而看不出重点
     val subtitleColor = if (ssidMatched) scheme.primary else contentColor.copy(alpha = 0.85f)
@@ -714,9 +715,14 @@ private fun ClassTile(
     }
 }
 
-/** 已完成的小勾。 */
+/**
+ * 已完成的小勾。
+ *
+ * `internal` 而不是 `private`：切换班级弹层（`ClassPickerSheet`）也要用它 ——
+ * 那边格子的副标题同样被 WiFi 名占掉了，状态只能靠底色 + 这个勾来说明。
+ */
 @Composable
-private fun CheckIcon(color: Color) {
+internal fun CheckIcon(color: Color) {
     Canvas(Modifier.size(14.dp)) {
         val w = size.width
         val h = size.height

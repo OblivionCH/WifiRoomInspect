@@ -49,8 +49,12 @@ import com.fieldops.wifiinspect.data.RoomInfo
  * 为什么用底部弹层而不是对话框：48 个格子对话框装不下，得在很窄的区域里滚；
  * 弹层可以拉到半屏以上，手指也够得着，往下滑就关掉。
  *
- * 格子配色和主页列表完全一致（白 / 浅黄 / 浅绿），现场不用重新学一套图例。
- * 当前正在看的班用一圈主色描边标出来，避免"点了半天还在原来这个班"。
+ * 格子配色和副标题都和主页列表**完全一致**（白 / 浅黄 / 浅绿，副标题是绑定的
+ * WiFi 名、没记过才退回状态文字），现场不用重新学一套图例。一致性在这里是有
+ * 功能的：同一个班在两处显示同一个 SSID，绑错了才看得见 —— 如果这里只写
+ * 「已完成」，绑错的那次只有在进详情、或者回到主页时才会暴露。
+ *
+ * 当前正在看的班用一圈主色描边 + 反白标出来，避免"点了半天还在原来这个班"。
  *
  * 底部固定「下一个未完成」—— 现场最常见的动作就是"接着往下走"，
  * 有这个按钮就不用回主页再找。
@@ -155,6 +159,11 @@ internal fun ClassPickerSheet(
                         PickerTile(
                             room = room,
                             record = state.manifest.rooms[room.id],
+                            // 副标题显示"这个班绑的 WiFi"，和主页格子同一套规则。
+                            // 在这里看到绑定值，才能顺手发现绑错的 —— 绑错了的表现是
+                            // "某班的网名不是这个班的"，只有把名字摆出来才看得见
+                            expectedSsid = state.ssidOf(room),
+                            currentSsid = state.wifi.ssid,
                             selected = room.id == currentId,
                             onClick = { onPick(room) }
                         )
@@ -223,6 +232,8 @@ private fun nextUndoneRoom(state: InspectionUiState, currentId: String): RoomInf
 private fun PickerTile(
     room: RoomInfo,
     record: com.fieldops.wifiinspect.data.RoomRecord?,
+    expectedSsid: String?,
+    currentSsid: String?,
     selected: Boolean,
     onClick: () -> Unit
 ) {
@@ -244,10 +255,26 @@ private fun PickerTile(
         testedOnly -> scheme.onTertiaryContainer
         else -> scheme.onSurface
     }
-    val subtitle = when {
+
+    // 副标题优先显示这个班绑的 WiFi 名，和主页格子完全一致 —— 一致不是为了好看，
+    // 是为了"在哪儿看都是同一个答案"：现场在两个地方看到不同的东西，第一反应是
+    // 其中一处坏了。没记过（还没测过）才退回状态文字。
+    // 规则在 [TileLabeling] 里，主页那边用的是同一份
+    val statusText = when {
         done -> "已完成"
         testedOnly -> "待归档"
         else -> "待巡检"
+    }
+    val subtitle = TileLabeling.subtitleOf(expectedSsid, statusText)
+    val ssidMatched = TileLabeling.isSsidMatched(expectedSsid, currentSsid)
+
+    // 和当前连着的 WiFi 一致就用主色标出来。但选中格本身就是主色底，
+    // 再用主色写字等于看不见 —— 那种情况退回 onPrimary。
+    // 不做"不一致就标红"：连着别的班时 47 个格子全红，反而看不出重点
+    val subtitleColor = if (ssidMatched && !selected) {
+        scheme.primary
+    } else {
+        contentColor.copy(alpha = 0.8f)
     }
 
     Box(
@@ -280,10 +307,27 @@ private fun PickerTile(
             )
             Text(
                 text = subtitle,
-                fontSize = 9.sp,
-                color = contentColor.copy(alpha = 0.8f),
-                maxLines = 1
+                fontSize = 10.sp,
+                // 一致时加粗：SSID 一长就省略号截断，光靠颜色在小字号上不够明显
+                fontWeight = if (ssidMatched) FontWeight.Medium else FontWeight.Normal,
+                color = subtitleColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
+        }
+
+        // 副标题被 WiFi 名占掉之后，"已完成"就只能靠底色 + 小勾表达。
+        // 主页也是这么做的，两个地方看起来才是同一套语言
+        if (done) {
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(3.dp)
+                    .size(11.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                CheckIcon(if (selected) scheme.onPrimary else scheme.primary)
+            }
         }
     }
 }
