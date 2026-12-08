@@ -203,9 +203,18 @@ cd "/f/网络巡查/WifiRoomInspect"
 
 **发布到 GitHub Releases**（仓库里不存 APK，见 `.gitignore`；分发走 [Releases](https://github.com/OblivionCH/WifiRoomInspect/releases)）：
 
-网页上 → Releases → Draft a new release → tag 填版本号（如 `1.8.4`，不加 `v`，跟已有的保持一致）→ 上传 `apk/班级巡检-X.Y.Z.apk` → 发布。
+```bash
+# 建 release 并附上 APK。文件名后面 # 是上传后的名字 —— 见下面的说明
+gh release create 1.8.4 "apk/班级巡检-1.8.4.apk#ClassroomInspect-1.8.4.apk" \
+  --title "班级巡检 1.8.4" --notes-file 发版说明.md
 
-> **附件名请用英文**：GitHub 会把附件名的中文剥掉 —— `班级巡检-1.8.4.apk` 传上去会变成 `-1.8.4.apk`。上传时改名为 `ClassroomInspect-1.8.4.apk`，正文里说明一下中文名即可。
+# release 已经建好了，只补/换附件
+gh release upload 1.8.4 "apk/班级巡检-1.8.4.apk#ClassroomInspect-1.8.4.apk" --clobber
+```
+
+tag 用版本号、不加 `v`（跟已有的 `1.8.4` 保持一致）。`--notes-file` 可以用 `核查与美化报告.md` 对应章节的摘要，或者直接 `--notes "一句话"`，之后到网页上补。
+
+> **附件名必须是英文**：GitHub 会把附件名的中文**整段剥掉** —— `班级巡检-1.8.4.apk` 传上去会变成 `-1.8.4.apk`。所以用 `路径#英文名` 的写法给个英文 label，正文里说明中文名。
 
 **自检：双击 `run-tests.bat`**（= lint + 全部单元测试，比装到手机上试快得多）
 
