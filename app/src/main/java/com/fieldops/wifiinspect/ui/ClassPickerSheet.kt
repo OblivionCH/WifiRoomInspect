@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,10 +15,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -27,9 +32,11 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -57,9 +64,26 @@ internal fun ClassPickerSheet(
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val gridState = rememberLazyGridState()
     val scheme = MaterialTheme.colorScheme
     val grades = state.classes.map { it.grade }.distinct()
     val nextUndone = nextUndoneRoom(state, currentId)
+    val current = state.classes.firstOrNull { it.id == currentId }
+    val density = LocalDensity.current
+
+    // 打开时把当前班滚到可视区**中间**。
+    // 光 scrollToItem 会把它顶到最上面，上面是空的，看不出自己在哪一组；
+    // 先滚到该项、再往回退半个视口，它就落在中间了。
+    LaunchedEffect(currentId) {
+        val index = flatIndexOf(state, grades, currentId)
+        if (index < 0) return@LaunchedEffect
+        gridState.scrollToItem(index)
+        val viewport = gridState.layoutInfo.viewportSize.height
+        if (viewport > 0) {
+            val tile = with(density) { 46.dp.toPx() }
+            gridState.scrollBy(-((viewport - tile) / 2f).coerceAtLeast(0f))
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -86,12 +110,34 @@ internal fun ClassPickerSheet(
                 )
             }
 
+            // 当前班单独说一遍。滚到中间只是"尽量"，48 格在小屏上还是有偏差，
+            // 这行文字是无论如何都看得见的兜底
+            if (current != null) {
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(scheme.primary)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "当前：${current.fullName}",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = scheme.primary
+                    )
+                }
+            }
+
             Spacer(Modifier.height(10.dp))
 
             // 高度给个上限，让弹层最多占屏幕大半；内容再多就在里面滚
             LazyVerticalGrid(
                 columns = GridCells.Fixed(4),
-                modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp),
+                state = gridState,
+                modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -139,6 +185,28 @@ internal fun ClassPickerSheet(
     }
 }
 
+/**
+ * 当前班在网格里的线性下标。
+ *
+ * 必须和上面 `LazyVerticalGrid` 的发射顺序完全一致：每个年级先一个跨列的
+ * 标题项，再是它的班级。少算一个标题项就会滚偏一行。
+ */
+private fun flatIndexOf(
+    state: InspectionUiState,
+    grades: List<String>,
+    roomId: String
+): Int {
+    var index = 0
+    grades.forEach { grade ->
+        index++ // 年级标题占一项
+        state.classesOf(grade).forEach { room ->
+            if (room.id == roomId) return index
+            index++
+        }
+    }
+    return -1
+}
+
 /** 从当前班往后找第一个还没归档的；到末尾就从头绕一圈。全都完成时返回 null。 */
 private fun nextUndoneRoom(state: InspectionUiState, currentId: String): RoomInfo? {
     val list = state.classes
@@ -162,12 +230,16 @@ private fun PickerTile(
     val done = record?.done == true
     val testedOnly = !done && record?.net != null
 
+    // 选中的格子直接反白（主色底 + onPrimary 字），比只描一圈边好认得多 ——
+    // 48 格里找"我在哪"，扫一眼颜色就够了，不用去比描边粗细
     val container = when {
+        selected -> scheme.primary
         done -> scheme.primaryContainer
         testedOnly -> scheme.tertiaryContainer
         else -> scheme.surface
     }
     val contentColor = when {
+        selected -> scheme.onPrimary
         done -> scheme.onPrimaryContainer
         testedOnly -> scheme.onTertiaryContainer
         else -> scheme.onSurface
@@ -184,9 +256,11 @@ private fun PickerTile(
             .height(46.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(container)
-            // 当前这个班用主色粗描边，别的用普通细边 —— 不然一眼看不出自己在哪
             .border(
-                BorderStroke(if (selected) 2.dp else 1.dp, if (selected) scheme.primary else scheme.outline.copy(alpha = 0.3f)),
+                BorderStroke(
+                    if (selected) 2.dp else 1.dp,
+                    if (selected) scheme.primary else scheme.outline.copy(alpha = 0.3f)
+                ),
                 RoundedCornerShape(10.dp)
             )
             .clickable(onClick = onClick),

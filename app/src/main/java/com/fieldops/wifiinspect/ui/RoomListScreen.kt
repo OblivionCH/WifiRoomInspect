@@ -364,6 +364,7 @@ private fun ClassGrid(
                 ClassTile(
                     room = room,
                     record = state.manifest.rooms[room.id],
+                    currentSsid = state.wifi.ssid,
                     manageMode = manageMode,
                     onClick = { onRoomClick(room) },
                     onLongPress = onEnterManage,
@@ -389,7 +390,8 @@ private fun ClassGrid(
                 text = if (manageMode) {
                     "管理模式：点格子右上角的 × 移除班级；点「完成」或空白处退出"
                 } else {
-                    "点年级右侧的「＋」加班级；要移除班级点顶部「管理」"
+                    "点年级右侧的「＋」加班级；要移除班级点顶部「管理」\n" +
+                        "格子第二行是这个班的 WiFi 名，蓝色 = 与你当前连的一致"
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = if (manageMode) {
@@ -462,6 +464,7 @@ private fun GradeHeader(grade: String, done: Int, total: Int, onAdd: () -> Unit)
 private fun ClassTile(
     room: RoomInfo,
     record: RoomRecord?,
+    currentSsid: String?,
     manageMode: Boolean,
     onClick: () -> Unit,
     onLongPress: () -> Unit,
@@ -488,7 +491,12 @@ private fun ClassTile(
         else -> scheme.outline.copy(alpha = 0.35f)
     }
 
-    val subtitle = when {
+    // 副标题优先显示这个班的 WiFi 名 —— 站在教室门口就能核对"我连的是不是这个班"，
+    // 不用点进去才知道。没有记录（还没测过）就退回状态文字
+    val expectedSsid = record?.expectedSsid
+    val ssidMatched = expectedSsid != null && currentSsid?.equals(expectedSsid, ignoreCase = true) == true
+
+    val statusText = when {
         done -> {
             val status = record?.statusEnum?.label ?: "已完成"
             val shots = record?.shotCount ?: 0
@@ -497,6 +505,10 @@ private fun ClassTile(
         testedOnly -> "已测 · 待归档"
         else -> "待巡检"
     }
+    val subtitle = expectedSsid ?: statusText
+    // 和当前连着的 WiFi 一致就用主色标出来。不做"不一致就标红" ——
+    // 连着别的班时 47 个格子全红，反而看不出重点
+    val subtitleColor = if (ssidMatched) scheme.primary else contentColor.copy(alpha = 0.85f)
 
     Box(
         modifier = Modifier
@@ -539,8 +551,9 @@ private fun ClassTile(
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.labelSmall,
-                color = contentColor.copy(alpha = 0.85f),
+                color = subtitleColor,
                 fontSize = 10.sp,
+                fontWeight = if (ssidMatched) FontWeight.Medium else FontWeight.Normal,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
