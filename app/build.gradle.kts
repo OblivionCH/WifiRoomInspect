@@ -15,8 +15,8 @@ android {
         applicationId = "com.fieldops.wifiinspect"
         minSdk = 26          // Android 8.0+，覆盖绝大多数在用设备
         targetSdk = 35
-        versionCode = 17
-        versionName = "1.6.1"
+        versionCode = 18
+        versionName = "1.6.2"
     }
 
     buildTypes {

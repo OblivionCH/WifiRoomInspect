@@ -1,5 +1,6 @@
 package com.fieldops.wifiinspect.data
 
+import android.net.Network
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -167,10 +168,15 @@ object NetProbe {
     /**
      * 跑一次完整测试。
      *
+     * @param network 指定要走的网络。用 `WifiNetworkSpecifier` 连上某个班的 WiFi 后，
+     *   这个连接是**属于 App 的临时网络**，系统默认路由并不会切过去 —— 不显式绑定的话，
+     *   探测量会走原来的默认网络（上一个班的 WiFi 或者移动数据），测出来的数字是错的。
+     *   传 null 表示走系统默认。
      * @param onStage 阶段切换回调，在 IO 线程调用
      * @param onLiveSpeed 测速过程中的实时速度（Mbps），用于驱动仪表盘指针
      */
     suspend fun run(
+        network: Network? = null,
         onStage: (ProbeStage) -> Unit = {},
         onLiveSpeed: (Double) -> Unit = {}
     ): NetProbeResult = withContext(Dispatchers.IO) {
@@ -179,12 +185,12 @@ object NetProbe {
         // 1. 延时：独立的 TCP 握手，不依赖任何 HTTP 端点
         onStage(ProbeStage.LATENCY)
         coroutineContext.ensureActive()
-        val tcpLatency = measureLatency()
+        val tcpLatency = measureLatency(network)
 
         // 2. 连通：204 端点，同时给出"是否被认证页拦截"的判断
         onStage(ProbeStage.CONNECT)
         coroutineContext.ensureActive()
-        val probe = probeOnline()
+        val probe = probeOnline(network)
 
         // 连都连不上就没必要再花 20 秒测下载了，直接给结论。
         // 延时这时可能已经测出来了，照样带上 —— "通不了但 RTT 是 8ms"
@@ -203,7 +209,7 @@ object NetProbe {
         // 3. 下载
         onStage(ProbeStage.DOWNLOAD)
         coroutineContext.ensureActive()
-        val (down, downBytes) = measureDownload(onLiveSpeed)
+        val (down, downBytes) = measureDownload(network, onLiveSpeed)
 
         onStage(ProbeStage.DONE)
         NetProbeResult(
@@ -231,14 +237,19 @@ object NetProbe {
      * DNS 解析放在循环外只做一次：首次解析可能几十毫秒，混进样本里会把
      * 平均值拉高一截，而它跟链路质量无关。
      */
-    private fun measureLatency(): LatencyProbe {
+    private fun measureLatency(network: Network?): LatencyProbe {
         for ((host, port) in LATENCY_TARGETS) {
-            val address = runCatching { InetAddress.getByName(host) }.getOrNull() ?: continue
+            // DNS 也要走绑定的网络：默认路由和这条临时连接可能不是同一个，
+            // 用系统 DNS 解析在断网的 WiFi 上会直接失败
+            val address = runCatching {
+                if (network != null) network.getAllByName(host).firstOrNull()
+                else InetAddress.getByName(host)
+            }.getOrNull() ?: continue
             val samples = ArrayList<Long>(LATENCY_SAMPLES)
             for (i in 0 until LATENCY_SAMPLES) {
                 // 一次失败就不再纠缠这个目标：多半是端口不通或者包被丢，
                 // 再试三次只是把超时时间乘以三
-                val ms = runCatching { tcpConnectOnce(address, port) }.getOrNull() ?: break
+                val ms = runCatching { tcpConnectOnce(network, address, port) }.getOrNull() ?: break
                 samples += ms
             }
             // 4 次里至少成功一半才算数，偶尔丢一次不足以判定链路有问题
@@ -250,10 +261,12 @@ object NetProbe {
     }
 
     /** 建一条 TCP 连接再立刻关掉，返回握手耗时（毫秒）。 */
-    private fun tcpConnectOnce(address: InetAddress, port: Int): Long {
+    private fun tcpConnectOnce(network: Network?, address: InetAddress, port: Int): Long {
         val start = System.nanoTime()
-        Socket().use { socket ->
-            socket.connect(InetSocketAddress(address, port), LATENCY_CONNECT_TIMEOUT)
+        // network.socketFactory 造出来的 socket 会绑定到那个网络
+        val socket = if (network != null) network.socketFactory.createSocket() else Socket()
+        socket.use {
+            it.connect(InetSocketAddress(address, port), LATENCY_CONNECT_TIMEOUT)
         }
         return (System.nanoTime() - start) / 1_000_000
     }
@@ -273,7 +286,7 @@ object NetProbe {
      * 这里的 latencyMs 是 HTTP 往返，只在 TCP 延时测不出来时兜底用
      * （比如 80 端口被拦、只有 HTTPS 能出去）。
      */
-    private fun probeOnline(): OnlineProbe {
+    private fun probeOnline(network: Network?): OnlineProbe {
         var lastCode: Int? = null
         var lastNote: String? = null
 
@@ -282,7 +295,7 @@ object NetProbe {
             var anyOk = false
 
             repeat(PROBE_SAMPLES) {
-                val r = runCatching { probeOnce(url) }.getOrNull() ?: return@repeat
+                val r = runCatching { probeOnce(network, url) }.getOrNull() ?: return@repeat
                 lastCode = r.code
                 if (r.ok) {
                     anyOk = true
@@ -299,9 +312,10 @@ object NetProbe {
         return OnlineProbe(false, lastCode, lastNote ?: "所有探测端点都不可达", null)
     }
 
-    private fun probeOnce(url: String): OnlineProbe {
+    private fun probeOnce(network: Network?, url: String): OnlineProbe {
         val start = System.nanoTime()
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+        val target = URL(url)
+        val conn = ((network?.openConnection(target) ?: target.openConnection()) as HttpURLConnection).apply {
             connectTimeout = CONNECT_TIMEOUT
             readTimeout = READ_TIMEOUT
             requestMethod = "GET"
@@ -333,16 +347,17 @@ object NetProbe {
 
     // ---------------------------------------------------------------- 下载
 
-    private fun measureDownload(onLive: (Double) -> Unit): Pair<Double?, Long> {
+    private fun measureDownload(network: Network?, onLive: (Double) -> Unit): Pair<Double?, Long> {
         for (url in DOWNLOAD_URLS) {
-            val r = runCatching { downloadOnce(url, onLive) }.getOrNull()
+            val r = runCatching { downloadOnce(network, url, onLive) }.getOrNull()
             if (r != null) return r
         }
         return null to 0L
     }
 
-    private fun downloadOnce(url: String, onLive: (Double) -> Unit): Pair<Double?, Long> {
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+    private fun downloadOnce(network: Network?, url: String, onLive: (Double) -> Unit): Pair<Double?, Long> {
+        val target = URL(url)
+        val conn = ((network?.openConnection(target) ?: target.openConnection()) as HttpURLConnection).apply {
             connectTimeout = CONNECT_TIMEOUT
             readTimeout = READ_TIMEOUT
             // 只取前 20MB，别真把几百 MB 的镜像文件拖下来

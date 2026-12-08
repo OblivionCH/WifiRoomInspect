@@ -256,3 +256,20 @@ startActivity(Intent(Settings.Panel.ACTION_WIFI))  // Android 10+ 悬浮半屏�
 | 4 | `WifiNetworkSpecifier` 自动连接 | 大 | 必须先把 `NetProbe` 改成走指定 Network，且要先确认上面两个现场事实 |
 
 第 3 条和第 4 条都不适合和其他改动混在一版里 —— 一个动存储、一个动网络栈，出问题很难定位。
+
+---
+
+## 五、实施记录
+
+| 顺序 | 状态 | 落地版本 |
+|---|---|---|
+| 1 | ✅ 已完成 | 1.6.0（`ui/ClassPickerSheet.kt`），1.6.1 补了当前班居中 + 反白选中态 |
+| 2 | ✅ 已完成 | 1.6.0（`RoomRecord.expectedSsid` + 不一致红字），1.6.1 把 SSID 显示到班级格子副标题 |
+| 3 | ⬜ 未开始 | 周期化。日历作为「日」的主入口，落盘统一 `periods/{key}`，只有「天」可写 |
+| 4 | ✅ 已完成 | 1.6.2（`data/WifiConnector.kt` + `ui/WifiPickerSheet.kt`，`NetProbe` 全量绑定 `Network`） |
+
+### 4 的落地和本来的设想有出入的地方
+
+- **没有做扫描列表**。原计划 `startScan()` + `getScanResults()` 画自己的列表，实际做的时候放弃了：Android 9+ 限到 4 次/2 分钟、结果可能是缓存的，而每个班的 SSID 本来就记在清单里 —— 答案已知的时候给一堆选项反而增加成本。弹层只回答"本班该连哪个"。
+- **系统的 `Settings.Panel.ACTION_WIFI` 没删**，退成弹层底部的兜底入口。自建连接失败、或者要连一个清单里没有的网络时还能用。
+- **新增 `NEARBY_WIFI_DEVICES` 权限**（原设计里没提）。targetSdk 33 起 `requestNetwork(WifiNetworkSpecifier)` 要它，和读 SSID 用的定位权限是两件独立的事。

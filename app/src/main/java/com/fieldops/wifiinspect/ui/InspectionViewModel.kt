@@ -14,6 +14,7 @@ import com.fieldops.wifiinspect.data.RoomRecord
 import com.fieldops.wifiinspect.data.RoomStatus
 import com.fieldops.wifiinspect.data.ShotRecord
 import com.fieldops.wifiinspect.data.WeekManifest
+import com.fieldops.wifiinspect.data.WifiConnector
 import com.fieldops.wifiinspect.data.WifiState
 import com.fieldops.wifiinspect.data.WifiStateHelper
 import com.fieldops.wifiinspect.data.ZipExporter
@@ -43,6 +44,18 @@ data class InspectionUiState(
     val message: String? = null,
     val loadError: String? = null,
     val wifi: WifiState = WifiState(),
+    /**
+     * 由本 App 通过 [WifiConnector] 建立的那条 WiFi 连接对应的 SSID，没连时为 null。
+     *
+     * 为什么要和 [wifi] 分开记：specifier 连接是一条**绑定到 App 的临时网络**，
+     * 系统默认路由未必立刻切过去，[WifiStateHelper.read] 读 activeNetwork 那一瞬间
+     * 可能还是上一个网络的名字。这个值来自连接回调，是"我确实连上了谁"的权威答案。
+     */
+    val linkedSsid: String? = null,
+    /** 正在发起 WiFi 连接（系统确认框还没落定）。 */
+    val wifiConnecting: Boolean = false,
+    /** 正在连的目标 SSID，用于按钮上显示「正在连接 X…」。 */
+    val wifiConnectingSsid: String? = null,
     val netRunning: Boolean = false,
     val netStage: ProbeStage? = null,
     /**
@@ -76,6 +89,7 @@ class InspectionViewModel(application: Application) : AndroidViewModel(applicati
 
     private val store = InspectionStore(application)
     private val classRepository = ClassRepository(application)
+    private val wifiConnector = WifiConnector(application)
 
     private val _state = MutableStateFlow(InspectionUiState())
     val state: StateFlow<InspectionUiState> = _state.asStateFlow()
@@ -111,7 +125,8 @@ class InspectionViewModel(application: Application) : AndroidViewModel(applicati
                         classes = classes,
                         school = school,
                         manifest = manifest,
-                        wifi = wifi
+                        wifi = mergeWifi(wifi),
+                        linkedSsid = wifiConnector.connectedSsid()
                     )
                 }
             }.onFailure { error ->
@@ -208,6 +223,10 @@ class InspectionViewModel(application: Application) : AndroidViewModel(applicati
             val result = try {
                 Result.success(
                     NetProbe.run(
+                        // 走本 App 自己建立的那条连接。传 null 就是系统默认网络。
+                        // 不传的话：用 specifier 连上 B 班的 WiFi 后，系统默认路由可能
+                        // 还停在 A 班，测出来的数字张冠李戴
+                        network = wifiConnector.connectedNetwork(),
                         onStage = { stage -> _state.update { s -> s.copy(netStage = stage) } },
                         onLiveSpeed = { speed -> _liveSpeed.value = speed }
                     )
@@ -221,8 +240,9 @@ class InspectionViewModel(application: Application) : AndroidViewModel(applicati
 
             result.onSuccess { r ->
                 // 首次测速时把当时的 SSID 记成这个班的「期望 WiFi」。
-                // 只在为空时写：万一这次就是在错的班上测的，不能把正确值覆盖掉
-                val currentSsid = _state.value.wifi.ssid
+                // 只在为空时写：万一这次就是在错的班上测的，不能把正确值覆盖掉。
+                // 以连接回调里的为准 —— 那才是这次测速真正走的链路
+                val currentSsid = wifiConnector.connectedSsid() ?: _state.value.wifi.ssid
                 val manifest = withContext(Dispatchers.IO) {
                     runCatching {
                         store.updateRoom(week, room.id, room.grade) { rec ->
@@ -271,7 +291,7 @@ class InspectionViewModel(application: Application) : AndroidViewModel(applicati
      */
     fun rememberCurrentSsid(room: RoomInfo) {
         val week = _state.value.week
-        val ssid = _state.value.wifi.ssid ?: return
+        val ssid = wifiConnector.connectedSsid() ?: _state.value.wifi.ssid ?: return
         if (week.isEmpty()) return
         viewModelScope.launch {
             val manifest = withContext(Dispatchers.IO) {
@@ -293,8 +313,89 @@ class InspectionViewModel(application: Application) : AndroidViewModel(applicati
             val wifi = withContext(Dispatchers.IO) {
                 runCatching { WifiStateHelper.read(getApplication()) }.getOrDefault(WifiState())
             }
-            _state.update { it.copy(wifi = wifi) }
+            _state.update {
+                it.copy(wifi = mergeWifi(wifi), linkedSsid = wifiConnector.connectedSsid())
+            }
         }
+    }
+
+    /**
+     * 把系统读到的状态和「本 App 自己建的那条连接」合并。
+     *
+     * specifier 连接建立后，系统要过一会儿才会把 activeNetwork 切过去，
+     * 而 [refreshWifi] 是在 onAvailable 之后立刻调的 —— 不合并的话会看到
+     * 「连上了却还显示上一个班的名字」，现场第一反应是"这功能没生效"。
+     */
+    private fun mergeWifi(base: WifiState): WifiState {
+        val linked = wifiConnector.connectedSsid() ?: return base
+        return base.copy(connected = true, ssid = linked)
+    }
+
+    // ---------------------------------------------------------------- WiFi 切换
+
+    /**
+     * 连到本班的目标 WiFi（[RoomRecord.expectedSsid]）。
+     *
+     * 走 [WifiConnector] 的 `WifiNetworkSpecifier`：一条只属于 App 的临时连接。
+     * 系统会弹一次确认框（"「班级巡检」想要连接到 XXX"），用户点「连接」才建立 ——
+     * 这一步取消不了，是 Android 的硬约束，所以 UI 上要提前讲清楚。
+     *
+     * 不记住"上次连过"：每个班 SSID 都不同，本来就该走一个断一个。
+     */
+    fun connectRoomWifi(room: RoomInfo) {
+        if (_state.value.wifiConnecting) return
+
+        val ssid = _state.value.recordOf(room)?.expectedSsid
+        if (ssid.isNullOrBlank()) {
+            _state.update {
+                it.copy(message = "本班还没记过 WiFi。先用系统列表连一次并测速，之后就能一键连")
+            }
+            return
+        }
+        if (!wifiConnector.isSupported) {
+            _state.update { it.copy(message = "系统版本过低，请用「系统 WiFi 列表」连接") }
+            return
+        }
+
+        _state.update { it.copy(wifiConnecting = true, wifiConnectingSsid = ssid) }
+
+        wifiConnector.connect(ssid) { result ->
+            result.onSuccess {
+                _state.update {
+                    it.copy(
+                        wifiConnecting = false,
+                        wifiConnectingSsid = null,
+                        message = "已连上「$ssid」"
+                    )
+                }
+            }.onFailure { error ->
+                _state.update {
+                    it.copy(
+                        wifiConnecting = false,
+                        wifiConnectingSsid = null,
+                        message = error.message ?: "连接失败"
+                    )
+                }
+            }
+            // 成功失败都重读一次：失败时可能反而连到了别处（用户手动改过），
+            // 界面上显示的状态必须和真实链路一致
+            refreshWifi()
+        }
+    }
+
+    /** 断开本 App 建立的那条连接，把网络交还给系统。 */
+    fun disconnectRoomWifi() {
+        val ssid = wifiConnector.connectedSsid()
+        wifiConnector.disconnect()
+        _state.update {
+            it.copy(
+                linkedSsid = null,
+                wifiConnecting = false,
+                wifiConnectingSsid = null,
+                message = if (ssid != null) "已断开「$ssid」" else "当前没有由本 App 建立的连接"
+            )
+        }
+        refreshWifi()
     }
 
     // ---------------------------------------------------------------- 归档
@@ -420,6 +521,16 @@ class InspectionViewModel(application: Application) : AndroidViewModel(applicati
     fun imageFile(room: RoomInfo, fileName: String): File =
         store.imageFile(_state.value.week, room.id, fileName)
 
+    /**
+     * ViewModel 销毁时一定要断开 specifier 连接。
+     *
+     * 不解绑的话这条网络会一直挂在那儿占着 WiFi 射频，用户回到桌面发现
+     * 手机连着一个自己不认识的学校 WiFi，还以为中了什么。
+     */
+    override fun onCleared() {
+        wifiConnector.disconnect()
+        super.onCleared()
+    }
 }
 
 /** reload() 一次 IO 读回来的东西，省得拆成多次 withContext。 */

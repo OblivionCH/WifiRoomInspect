@@ -86,6 +86,7 @@ import com.fieldops.wifiinspect.data.ShotRecord
 import com.fieldops.wifiinspect.data.TestApp
 import com.fieldops.wifiinspect.data.TestAppPrefs
 import com.fieldops.wifiinspect.data.WifiState
+import com.fieldops.wifiinspect.data.WifiStateHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -113,6 +114,8 @@ fun RoomDetailScreen(
     onBack: () -> Unit,
     onPickClass: () -> Unit,
     onRememberSsid: () -> Unit,
+    onConnectWifi: () -> Unit,
+    onDisconnectWifi: () -> Unit,
     onArchive: (Uri) -> Unit,
     onCaptureNet: (Bitmap) -> Unit,
     onDeleteShot: (ShotRecord) -> Unit,
@@ -128,6 +131,7 @@ fun RoomDetailScreen(
 
     var previewFile by remember { mutableStateOf<File?>(null) }
     var showAppPicker by remember { mutableStateOf(false) }
+    var showWifiSheet by remember { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<ShotRecord?>(null) }
 
     val appPrefs = remember(context) { TestAppPrefs(context) }
@@ -148,6 +152,33 @@ fun RoomDetailScreen(
             onRefreshWifi()
         } else {
             Toast.makeText(context, "没有定位权限，读不到 WiFi 名称", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    // Android 13+ 连 WiFi 要「附近的设备」权限，和定位是两个独立权限。
+    // 授权后直接接着连 —— 用户点的是「连接」，不该再让他点第二次
+    val nearbyLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            onConnectWifi()
+        } else {
+            Toast.makeText(
+                context,
+                "没有「附近的设备」权限，连不了 WiFi，可以改用系统 WiFi 列表",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    // 连接前的权限闸口：13 以下没这个权限，直接放行
+    val requestConnect: () -> Unit = {
+        val needsNearby = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !WifiStateHelper.hasNearbyWifiPermission(context)
+        if (needsNearby) {
+            nearbyLauncher.launch(Manifest.permission.NEARBY_WIFI_DEVICES)
+        } else {
+            onConnectWifi()
         }
     }
 
@@ -182,13 +213,15 @@ fun RoomDetailScreen(
     }
 
     /**
-     * 打开 WiFi 列表。
+     * 打开 WiFi 选择。
      *
-     * Android 10+ 优先用 [Settings.Panel.ACTION_WIFI]：那是一个悬浮半屏面板，
-     * 不离开 App，选完网络直接回来，比跳整个「设置」页再返回快得多。
-     * 面板不可用（个别 ROM 没实现）或系统太老，退回完整的 WiFi 设置页。
+     * 1.6.2 起优先弹自建的 [WifiPickerSheet] —— 它直接把「本班该连哪个 SSID」
+     * 摆在最上面，一键就能连。系统的 `Settings.Panel.ACTION_WIFI` 退成弹层里
+     * 的兜底入口：自建连接失败、或者要连一个清单里没有的网络时才用它。
      */
-    val openWifiList: () -> Unit = {
+    val openWifiList: () -> Unit = { showWifiSheet = true }
+
+    val openSystemWifiList: () -> Unit = {
         val panel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             runCatching { context.startActivity(Intent(Settings.Panel.ACTION_WIFI).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess
         } else {
@@ -346,6 +379,22 @@ fun RoomDetailScreen(
                 showAppPicker = false
             },
             onDismiss = { showAppPicker = false }
+        )
+    }
+
+    if (showWifiSheet) {
+        WifiPickerSheet(
+            room = room,
+            state = state,
+            onConnect = requestConnect,
+            onDisconnect = onDisconnectWifi,
+            onRemember = onRememberSsid,
+            onOpenSystemWifi = {
+                showWifiSheet = false
+                openSystemWifiList()
+            },
+            onRefresh = onRefreshWifi,
+            onDismiss = { showWifiSheet = false }
         )
     }
 }
@@ -579,7 +628,7 @@ private fun NetworkCard(
                 modifier = Modifier.weight(1f).height(40.dp),
                 contentPadding = PaddingValues(horizontal = 8.dp)
             ) {
-                Text("打开 WiFi 列表", fontSize = 13.sp)
+                Text("切换 WiFi", fontSize = 13.sp)
             }
             OutlinedButton(
                 onClick = onOpenTestApp,

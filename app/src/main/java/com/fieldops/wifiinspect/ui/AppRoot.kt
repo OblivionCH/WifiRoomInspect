@@ -90,6 +90,8 @@ fun AppRoot(vm: InspectionViewModel = viewModel()) {
             onBack = { selectedRoomId = null },
             onPickClass = { showPicker = true },
             onRememberSsid = { vm.rememberCurrentSsid(selectedRoom) },
+            onConnectWifi = { vm.connectRoomWifi(selectedRoom) },
+            onDisconnectWifi = vm::disconnectRoomWifi,
             onArchive = { uri -> vm.archiveFromPicker(selectedRoom, uri) },
             onCaptureNet = { bitmap -> vm.archiveNetBitmap(selectedRoom, bitmap) },
             onDeleteShot = { shot -> vm.deleteShot(selectedRoom, shot) },

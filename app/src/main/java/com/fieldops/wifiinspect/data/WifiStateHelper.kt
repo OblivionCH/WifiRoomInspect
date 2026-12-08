@@ -73,6 +73,23 @@ object WifiStateHelper {
         ) == PackageManager.PERMISSION_GRANTED
 
     /**
+     * Android 13+ 的「附近的设备」权限。
+     *
+     * 从 targetSdk 33 起，管理 WiFi 连接（包括 `requestNetwork` + `WifiNetworkSpecifier`）
+     * 要这个运行时权限，没有就抛 SecurityException。**它和定位权限是两件事**：
+     * - 定位：读 SSID 用（系统把 SSID 当位置信息）
+     * - 附近设备：连 WiFi 用
+     * 两个都得有。13 以下没有这个权限，一律当成"已授予"。
+     */
+    fun hasNearbyWifiPermission(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+        return ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.NEARBY_WIFI_DEVICES
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    /**
      * 定位总开关是否打开。
      *
      * 有定位权限但这里是关的时候，`WifiInfo.getSSID()` 依然返回 `<unknown ssid>`，

@@ -16,6 +16,18 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <!--
+        Android 13+ 新增的「附近的设备」运行时权限：管理 WiFi 连接要用它。
+        targetSdk 33 起，没有它调 requestNetwork(WifiNetworkSpecifier) 会抛 SecurityException。
+
+        neverForLocation 是明确声明「本 App 不会用 WiFi 信息推算位置」——
+        我们读 SSID 是为了显示"现在连的是哪个班的网"，跟定位无关，
+        这个声明能让系统弹出的权限框写「附近的设备」而不是「位置信息」。
+        注意它**不替代**下面的定位权限：读 SSID 仍然需要定位。
+    -->
+    <uses-permission
+        android:name="android.permission.NEARBY_WIFI_DEVICES"
+        android:usesPermissionFlags="neverForLocation" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission

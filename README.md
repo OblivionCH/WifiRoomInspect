@@ -3,7 +3,8 @@
 一个给学校教室做 WiFi 巡检的安卓原生小工具：**连上网络 → 一键测速 → 出结论 → 截图归档 → 导出 zip**。
 
 - 自己测网络：先测延时（TCP），再测连通和下载，全部走国内商业基础设施，不依赖公益节点
-- 一键跳到系统 WiFi 列表换网络，跳到第三方测速 App（如手机管家 → 网络测速）
+- **一键连到本班的 WiFi**（自建选择层，不经过系统面板），连错了会红字提示
+- 一键跳到第三方测速 App（如手机管家 → 网络测速）
 - 每班一张截图，按日期自动命名，最后一键导出 zip
 - Kotlin + Jetpack Compose，单 Activity
 
@@ -21,8 +22,9 @@
 ### 单班级巡检页（三块）
 
 **1. 网络连接**
-- 状态点 + 「已连接 / 未连接」+ **当前 WiFi 名称**
-- 「打开 WiFi 列表」→ 跳系统 `ACTION_WIFI_SETTINGS`
+- 状态点 + 「已连接 / 未连接」+ **当前 WiFi 名称**，右侧「刷新」
+- 「切换 WiFi」→ 弹**自建的 WiFi 选择层**（3/4 屏）：最上面是本班的目标 SSID + 一个「连接本班 WiFi」按钮，点一下就连（系统会再弹一次确认框，这是 Android 的硬约束）；没记录过 SSID 的班，卡片会提示先连一次测速，并提供「把当前 X 记为本班」；底部留着「系统 WiFi 列表」当兜底
+- 连的是别的班的网时，卡片红字显示「本班应连「X」，当前是「Y」」，并给「切换 WiFi」「按当前重记」两个动作
 - 「打开测试 App」→ **两级选择**：先选 App，再选它内部界面。像「网络测速」这种藏在手机管家里的功能没有桌面图标，第一步选「手机管家」，第二步选「网络测速」即可；找不到时还能手动输入 `包名/界面名`
 - 读 WiFi 名称需要**定位权限 + 定位总开关**两个条件同时满足（Android 把 SSID 当位置信息）。进入页面若「已连接但没权限」会**自动申请一次**；权限有了但定位开关关着，卡片里会说明原因并给出「去开启」直达系统定位设置，返回时自动刷新
 
@@ -54,6 +56,24 @@
 
 **能识别认证页劫持**：204 端点正常返回空 body；被校园网认证页拦截时会返回 200 + 一大段 HTML，此时提示「被认证页拦截」而不是含糊的「连不上」。这时延时可能照样是几毫秒——「路是通的，卡在认证」和「整条路不通」是两回事。
 
+### WiFi 怎么连
+
+从 API 29 起，`WifiManager.addNetwork()` / `enableNetwork()` 对普通 App 关闭 —— 第三方 App **不能**替用户静默选中并连接一个网络。能用的只有 `WifiNetworkSpecifier`：向系统"申请"一条到指定 SSID 的连接，系统弹一次确认框，用户点「连接」才建立。
+
+这条连接**属于 App**：退出 App 或调 `disconnect()` 就断了，也不会存进系统的 WiFi 列表。对巡检场景是好事 —— 每班 SSID 不同，本来就该走一个断一个，不会在用户手机里塞进 48 条学校网络。
+
+**关键坑：流量必须显式绑定。** `WifiNetworkSpecifier` 建立的是一条绑定到 App 的临时网络，系统默认路由**不会**自动切过去。不绑定的话测的还是上一个班的网 —— 数字看着正常但是错的，这比测不出来更糟。所以 `NetProbe` 的每个网络调用都走 `Network` 对象：
+
+| 原来 | 现在 |
+|---|---|
+| `InetAddress.getByName(host)` | `network.getAllByName(host)` |
+| `Socket()` | `network.socketFactory.createSocket()` |
+| `URL(url).openConnection()` | `network.openConnection(url)` |
+
+`Network` 为 null 时全部退回系统默认，行为和以前完全一致（没走一键连接时就是这样）。
+
+**权限分两件事**：读 SSID 要 `ACCESS_FINE_LOCATION`（系统把 SSID 当位置信息，且定位总开关要开）；连 WiFi 在 Android 13+ 要 `NEARBY_WIFI_DEVICES`（"附近的设备"）。两个都得有，缺任何一个都会失败，但报错完全不同，所以提示文案分开写。
+
 ### 存储与导出
 ```
 /data/data/com.fieldops.wifiinspect/files/
@@ -67,12 +87,12 @@
         └── G2-03/                           ← 高二3班
             └── images/...
 ```
-导出 zip 结构（落到 `Download/WiFiInspect/`）：
+导出 zip 结构（平铺，落到 `Download/WiFiInspect/`）：
 ```
-巡检数据_2026-W49_20261207-134501.zip
+2026-12-01.zip
 ├── manifest.json
-├── G1-01/images/2026-12-01_G1-01.png
-└── G2-03/images/...
+├── 2026-12-01_G1-01.png
+└── 2026-12-01_G2-03.png
 ```
 
 命名规则：`日期_班级ID.扩展名`
@@ -90,10 +110,11 @@
 |---|---|---|
 | `INTERNET` | 网络测试 | 1.3.0 起需要 |
 | `ACCESS_NETWORK_STATE` | 判断是否连着 WiFi | 普通权限，安装即授予，不弹窗 |
-| `ACCESS_FINE_LOCATION` | 读 WiFi 名称（SSID） | **运行时权限**，进详情页若「已连接但没权限」自动申请一次。Android 把 SSID 当位置信息，**且必须同时打开系统定位总开关**，否则照样返回 `<unknown ssid>` |
+| `ACCESS_FINE_LOCATION` / `ACCESS_COARSE_LOCATION` | 读 WiFi 名称（SSID） | **运行时权限**，进详情页若「已连接但没权限」自动申请一次。Android 把 SSID 当位置信息，**且必须同时打开系统定位总开关**，否则照样返回 `<unknown ssid>` |
+| `NEARBY_WIFI_DEVICES`（Android 13+） | 连接 WiFi | **运行时权限**，targetSdk 33 起没有它调 `requestNetwork` 会抛 `SecurityException`。带 `usesPermissionFlags="neverForLocation"`，声明不用 WiFi 信息推算位置（权限框文案更贴切）。在弹层里点「连接」时才申请 |
 | `WRITE_EXTERNAL_STORAGE` | 导出 zip 到下载目录 | **仅 Android 9 及以下需要**（`maxSdkVersion=28`），Android 10+ 走 MediaStore 免权限 |
 | — | 选图 | 系统 Photo Picker，**不需要**读相册权限 |
-| — | 打开第三方 App | 用 `<queries>` 声明可见性，**不需要** `QUERY_ALL_PACKAGES` |
+| — | 打开第三方 App / 拉起微信 | 用 `<queries>` 声明可见性，**不需要** `QUERY_ALL_PACKAGES` |
 
 `android:usesCleartextTraffic="true"`：204 探测端点用的是明文 HTTP（少一次 TLS 握手，测的是「能不能出去」而不是「证书对不对」）。只发送探测请求和测速用的随机数据，不传任何隐私信息。
 
@@ -101,13 +122,14 @@
 
 ## 三、怎么编译出 APK
 
-- **已经编译好了**：`apk\班级巡检-1.6.1.apk`（6.3 MB，可直接装手机）。
+- **已经编译好了**：`apk\班级巡检-1.6.2.apk`（6.3 MB，可直接装手机）。
 > 改完 `classes.json` 或代码后，双击项目根目录的 `rebuild-apk.bat` 就会重新编译，产物在 `apk\app-release.apk`。
 
 **版本记录**
 
 | 版本 | 变更 |
 |---|---|
+| 1.6.2 | **自建 WiFi 选择层 + 一键连本班**：系统面板（`Settings.Panel.ACTION_WIFI`）改不了标题和密度，48 个班的 SSID 混在整栋楼的热点里只能肉眼找，所以自己做了一个 `ModalBottomSheet` —— 最上面直接是本班目标 SSID + 一个「连接」按钮，没记录过的班给「把当前 X 记为本班」，底部留系统列表兜底。连接走 `WifiNetworkSpecifier`（API 29 起 `addNetwork` 对普通 App 关闭，这是唯一可行的路），系统会弹一次确认框；这条连接属于 App，退出或换班自动断开，不污染用户的 WiFi 列表。**`NetProbe` 全量改造为绑定 `Network`** —— specifier 连接不会自动成为默认路由，不绑定就会测成上一个班的网（数字正常但错的）。补 `NEARBY_WIFI_DEVICES` 权限（13+ 连 WiFi 要它，和读 SSID 的定位权限是两件事） |
 | 1.6.1 | **切班弹层定位**：打开时把当前班滚到可视区中间（`scrollToItem` + 回退半个视口），顶部另加一行「当前：高一 1 班」兜底；选中态从描边改成**反白**（主色底 + onPrimary 字）；**班级格子第二行改显示该班 WiFi 名**（`expectedSsid`，未记录时退回状态文字），与当前连接一致时用主色标出 |
 | 1.6.0 | **详情页可直接切班**：点顶部大号班级名、或网络测试卡片标题行右侧的「学校 · 班级」，弹出底部班级选择层（48 格平铺、三态配色、当前班主色描边），底部还有「下一个未完成」一键接着走，不用退回主页再点一次；**记住每个班该连的 WiFi**：首次测速成功时把当时的 SSID 写进记录（`expectedSsid`，只在为空时写，避免在错班测一次就污染），之后进班发现当前 SSID 与期望不一致，卡片直接红字提示并提供「切换 WiFi」「按当前重记」；「打开 WiFi 列表」在 Android 10+ 改用 `Settings.Panel.ACTION_WIFI` 悬浮半屏面板，选完网络直接回到 App，不用跳整个设置页 |
 | 1.5.6 | **导出后直接拉起微信发送**：`ACTION_SEND` + zip 的 `content://` Uri，指定 `com.tencent.mm` 直连微信「发送给朋友」，选完聊天即发出；没装微信或微信不认这个 MIME 时退回系统分享面板。清单加 `<queries><package com.tencent.mm>`，否则 Android 11+ 因包可见性限制会直接失败。`EXTRA_STREAM` 之外同时给 `ClipData`，否则部分接收方拿到的授权不完整、读出来是空文件；**zip 改用日期命名** `2026-12-01.zip`（原来 `巡检数据_2026-W49_20261207-134501.zip` 太长，微信里显示不下）；顺带删掉因此没人用的 `WeekUtil.timestamp()` |
@@ -166,14 +188,14 @@ cd "/f/网络巡查/WifiRoomInspect"
 
 ## 四、装到手机上
 
-1. 把 `apk\班级巡检-1.6.1.apk` 用数据线 / 微信文件传输 / 网盘传到手机
+1. 把 `apk\班级巡检-1.6.2.apk` 用数据线 / 微信文件传输 / 网盘传到手机
 2. 手机上点开安装，系统会提示「未知来源应用」——允许一次即可
 3. 首次安装会被手机管家提示风险，选择「继续安装」（APK 用的是 Android 调试证书签名，非应用商店包，属正常现象）
 
 也可以命令行装（手机开 USB 调试，连电脑）：
 
 ```bash
-/c/android-toolchain/android-sdk/platform-tools/adb.exe install -r apk/班级巡检-1.6.1.apk
+/c/android-toolchain/android-sdk/platform-tools/adb.exe install -r apk/班级巡检-1.6.2.apk
 ```
 
 ---
@@ -235,7 +257,8 @@ app/src/main/java/com/fieldops/wifiinspect/
 │   ├── ClassRepository.kt       ★ 年级/班级清单：首次由 assets 生成，之后读写 files/classes.json，负责增删
 │   ├── InspectionStore.kt       ★ 文件 IO 核心：复制图片、重命名、manifest 读写、磁盘对账
 │   ├── ZipExporter.kt           ★ zip 打包 + 写下载目录（MediaStore / 传统路径双分支）
-│   ├── NetProbe.kt              ★ 网络探测：TCP 延时 → 204 连通 → Range 下载
+│   ├── NetProbe.kt              ★ 网络探测：TCP 延时 → 204 连通 → Range 下载（全部可绑定到指定 Network）
+│   ├── WifiConnector.kt         ★ WiFi 连接：WifiNetworkSpecifier + requestNetwork，连到指定 SSID
 │   ├── WifiStateHelper.kt       读当前 WiFi 连接状态与 SSID（含定位权限的降级处理）
 │   └── TestAppPrefs.kt          记住第三方测试 App / 界面，列出可启动应用与 Activity
 ├── ui/
@@ -243,6 +266,9 @@ app/src/main/java/com/fieldops/wifiinspect/
 │   ├── InspectionViewModel.kt   唯一状态持有者，所有 IO 走 Dispatchers.IO
 │   ├── RoomListScreen.kt        班级列表（年级分组网格 + 管理模式 + 三态配色）
 │   ├── RoomDetailScreen.kt      单班级巡检页
+│   ├── ClassPickerSheet.kt      班级快速切换弹层（48 格 + 当前班居中反白）
+│   ├── WifiPickerSheet.kt       ★ WiFi 选择弹层（本班目标 SSID + 一键连接）
+│   ├── ShareSender.kt           导出后直接拉起微信发送 zip
 │   ├── SectionCard.kt           详情页统一卡片容器（三块内容共用，保证标题/内边距一致）
 │   ├── NetTestCard.kt           网络测试卡片：两列指标 + 展开收起的表盘 + 按卡片裁剪截图
 │   ├── SpeedGauge.kt            半圆仪表盘（Canvas 手绘，六层，量程自适应）
