@@ -95,6 +95,9 @@ fun AppRoot(vm: InspectionViewModel = viewModel()) {
                     showCalendar = false
                     vm.backToCurrentWeek()
                 },
+                onSetTermStart = vm::setTermStart,
+                onSetTermWeek = vm::setTermCurrentWeek,
+                onClearTerm = vm::clearTerm,
                 onDismiss = { showCalendar = false }
             )
         }

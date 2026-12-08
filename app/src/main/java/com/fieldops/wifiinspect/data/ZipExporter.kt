@@ -55,7 +55,9 @@ object ZipExporter {
         context: Context,
         store: InspectionStore,
         snapshot: PeriodSnapshot,
-        rooms: List<RoomInfo>
+        rooms: List<RoomInfo>,
+        /** 这一周是第几教学周。没设置教学周时为 null，文件名就不带前缀。 */
+        termWeekNo: Int? = null
     ): Result {
         val manifest = snapshot.manifest
         if (manifest.rooms.isEmpty()) {
@@ -89,13 +91,16 @@ object ZipExporter {
         // 文件名就用导出当天的日期，和截图命名保持同一套习惯（2026-12-01.png），
         // 下载目录里天然按时间排好，发到微信里也一眼看出是哪天导的。
         // 导历史周时改成那一周的日期区间 —— 否则周四补导上周的数据，
-        // 文件名写着周四，收到的人会以为是周四那一轮的
-        val fileName = if (snapshot.weekKey == WeekUtil.currentWeekKey()) {
-            "${WeekUtil.currentDateKey()}.zip"
+        // 文件名写着周四，收到的人会以为是周四那一轮的。
+        // 设过教学周再往前加「第15周_」：学校拿到 zip 第一眼看的是"第几周"，
+        // 日期只是附带的（9 月开学到 12 月，光看日期要自己算）
+        val range = if (snapshot.weekKey == WeekUtil.currentWeekKey()) {
+            WeekUtil.currentDateKey()
         } else {
             val days = WeekUtil.daysOfWeek(snapshot.weekKey)
-            "${days.first()}至${days.last()}.zip"
+            "${days.first()}至${days.last()}"
         }
+        val fileName = (termWeekNo?.let { "第${it}周_" } ?: "") + "$range.zip"
         val tmp = File(context.cacheDir, "export_$fileName")
         // 清单也过滤：否则已经删掉的班级还挂在 manifest.json 的 rooms 里
         val filtered = WeekManifest(

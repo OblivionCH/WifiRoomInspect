@@ -17,6 +17,9 @@ import com.fieldops.wifiinspect.data.RoomMetaStore
 import com.fieldops.wifiinspect.data.RoomRecord
 import com.fieldops.wifiinspect.data.RoomStatus
 import com.fieldops.wifiinspect.data.ShotRecord
+import com.fieldops.wifiinspect.data.TermAnchor
+import com.fieldops.wifiinspect.data.TermCalendar
+import com.fieldops.wifiinspect.data.TermWeek
 import com.fieldops.wifiinspect.data.WeekManifest
 import com.fieldops.wifiinspect.data.WifiConnector
 import com.fieldops.wifiinspect.data.WifiState
@@ -49,6 +52,15 @@ data class InspectionUiState(
     val weekEnd: String = "",
     /** 有数据的天（`2026-12-01`），日历画标记用。 */
     val daysWithData: Set<String> = emptySet(),
+    /**
+     * 教学周锚点。null = 还没设置过开学日期 —— 这时**界面上不显示任何周号**。
+     *
+     * 宁可不显示也不猜一个 9 月 1 日：学校要是不在那天开学，显示出来的就是错的周次，
+     * 而错的周次比没有周次更难被发现。
+     */
+    val termAnchor: TermAnchor? = null,
+    /** 正在看的这一周是第几教学周。没设置、或这一周在开学前，为 null。 */
+    val termWeekNo: Int? = null,
     /** 界面上一律显示这个日期（2026-12-01），周次只作为落盘的目录名，不露面。 */
     val dateKey: String = "",
     val classes: List<RoomInfo> = emptyList(),
@@ -132,6 +144,7 @@ class InspectionViewModel(application: Application) : AndroidViewModel(applicati
     private val migrator = PeriodMigrator(application, store)
     private val classRepository = ClassRepository(application)
     private val roomMeta = RoomMetaStore(application)
+    private val termCalendar = TermCalendar(application)
     private val wifiConnector = WifiConnector(application)
 
     private val _state = MutableStateFlow(InspectionUiState())
@@ -166,10 +179,11 @@ class InspectionViewModel(application: Application) : AndroidViewModel(applicati
                     // 首次会顺手把老数据里散在各周 manifest 的 expectedSsid 搬过来
                     val ssidMap = roomMeta.loadWithMigration(store)
                     val daysWithData = store.daysWithManifest()
-                    Loaded(classes, school, snapshot, wifi, ssidMap, daysWithData)
+                    val termAnchor = termCalendar.load()
+                    Loaded(classes, school, snapshot, wifi, ssidMap, daysWithData, termAnchor)
                 }
             }
-            result.onSuccess { (classes, school, snapshot, wifi, ssidMap, daysWithData) ->
+            result.onSuccess { (classes, school, snapshot, wifi, ssidMap, daysWithData, termAnchor) ->
                 val days = WeekUtil.daysOfWeek(week)
                 _state.update {
                     it.copy(
@@ -181,6 +195,8 @@ class InspectionViewModel(application: Application) : AndroidViewModel(applicati
                         weekStart = days.firstOrNull()?.takeLast(5).orEmpty(),
                         weekEnd = days.lastOrNull()?.takeLast(5).orEmpty(),
                         daysWithData = daysWithData,
+                        termAnchor = termAnchor,
+                        termWeekNo = termWeekNoOf(week, termAnchor),
                         classes = classes,
                         school = school,
                         manifest = snapshot.manifest,
@@ -224,6 +240,7 @@ class InspectionViewModel(application: Application) : AndroidViewModel(applicati
                         week = week,
                         weekStart = days.firstOrNull()?.takeLast(5).orEmpty(),
                         weekEnd = days.lastOrNull()?.takeLast(5).orEmpty(),
+                        termWeekNo = termWeekNoOf(week, it.termAnchor),
                         manifest = snapshot.manifest,
                         dayOfRoom = snapshot.dayOfRoom
                     )
@@ -235,6 +252,61 @@ class InspectionViewModel(application: Application) : AndroidViewModel(applicati
     /** 从历史周回到本周。 */
     fun backToCurrentWeek() {
         selectWeek(_state.value.todayWeek)
+    }
+
+    // ---------------------------------------------------------------- 教学周
+
+    /**
+     * 某一周是第几教学周。
+     *
+     * 传 weekKey 而不是"今天"：翻到历史周时，那一行显示的必须是**那一周**的周号，
+     * 不是本周的。日历上每行的周号、主页胶囊上的周号，走的都是这一个函数。
+     */
+    private fun termWeekNoOf(weekKey: String, anchor: TermAnchor?): Int? {
+        if (anchor == null) return null
+        val monday = WeekUtil.startOfWeek(weekKey) ?: return null
+        return TermWeek.weekNoOf(anchor, monday)
+    }
+
+    /** 按「开学日期」设置：那天所在的周一算第 1 周。 */
+    fun setTermStart(date: LocalDate) {
+        applyAnchor(TermWeek.anchorFromTermStart(date), "已按开学日期 ${date} 设置教学周")
+    }
+
+    /** 按「本周是第几周」校正：今天所在的周一算第 [week] 周。 */
+    fun setTermCurrentWeek(week: Int) {
+        applyAnchor(
+            TermWeek.anchorFromCurrentWeek(week, LocalDate.now()),
+            "已校正：本周是第 $week 周"
+        )
+    }
+
+    fun clearTerm() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { runCatching { termCalendar.clear() } }
+            _state.update {
+                it.copy(termAnchor = null, termWeekNo = null, message = "已清除教学周设置")
+            }
+        }
+    }
+
+    private fun applyAnchor(anchor: TermAnchor, message: String) {
+        viewModelScope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                runCatching { termCalendar.save(anchor) }.isSuccess
+            }
+            if (!saved) {
+                _state.update { it.copy(message = "教学周设置保存失败") }
+                return@launch
+            }
+            _state.update {
+                it.copy(
+                    termAnchor = anchor,
+                    termWeekNo = termWeekNoOf(it.week, anchor),
+                    message = message
+                )
+            }
+        }
     }
 
     /**
@@ -693,7 +765,10 @@ class InspectionViewModel(application: Application) : AndroidViewModel(applicati
                         store,
                         // 聚合结果 + 每个班来自哪天，导出靠它定位图片文件
                         PeriodSnapshot(week, snapshot.manifest, snapshot.dayOfRoom),
-                        snapshot.classes
+                        snapshot.classes,
+                        // 文件名带上教学周号 —— 学校拿到 zip 第一眼要的是"第几周"，
+                        // 不是"哪一天导的"
+                        snapshot.termWeekNo
                     )
                 }
             }
@@ -760,5 +835,6 @@ private data class Loaded(
     val snapshot: PeriodSnapshot,
     val wifi: WifiState,
     val ssidMap: Map<String, String>,
-    val daysWithData: Set<String>
+    val daysWithData: Set<String>,
+    val termAnchor: TermAnchor?
 )

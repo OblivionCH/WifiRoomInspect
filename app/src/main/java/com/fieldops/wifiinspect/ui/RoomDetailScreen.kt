@@ -262,11 +262,15 @@ fun RoomDetailScreen(
             item("header") {
                 DetailHeader(
                     room = room,
-                    // 历史周不能显示"今天"的日期 —— 那是写入目标，不是这一行的数据
-                    dateLabel = if (state.isCurrentWeek) {
-                        "日期 ${state.dateKey}"
-                    } else {
-                        "只读 · ${state.weekStart} ~ ${state.weekEnd}"
+                    // 历史周不能显示"今天"的日期 —— 那是写入目标，不是这一行的数据。
+                    // 设过教学周就把周号放前面，学校是按"第几周"想事情的
+                    dateLabel = when {
+                        state.isCurrentWeek ->
+                            state.termWeekNo?.let { "第 $it 周 · ${state.dateKey}" }
+                                ?: "日期 ${state.dateKey}"
+                        else ->
+                            state.termWeekNo?.let { "第 $it 周 · 只读" }
+                                ?: "只读 · ${state.weekStart} ~ ${state.weekEnd}"
                     },
                     record = record,
                     onBack = onBack,

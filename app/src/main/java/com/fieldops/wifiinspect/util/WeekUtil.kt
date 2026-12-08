@@ -43,6 +43,21 @@ object WeekUtil {
         return String.format(Locale.US, "%d-W%02d", year, week)
     }
 
+    /** 这一天所在周的周一。ISO 周从周一开始，所以 `dayOfWeek - 1` 就是要减的天数。 */
+    fun mondayOf(date: LocalDate): LocalDate = date.minusDays((date.dayOfWeek.value - 1).toLong())
+
+    /**
+     * 某一 ISO 周的周一。
+     *
+     * 起点从 1 月 4 日算：ISO 8601 规定"第 1 周是包含 1 月 4 日的那一周"，
+     * 所以 1 月 4 日必然在第 1 周，它的周一就是第 1 周的周一。
+     * 比 `with(weekOfWeekBasedYear())` 稳 —— 后者在跨年那几周容易偏。
+     */
+    fun startOfWeek(weekKey: String): LocalDate? {
+        val (year, week) = parseWeek(weekKey) ?: return null
+        return mondayOf(LocalDate.of(year, 1, 4)).plusWeeks((week - 1).toLong())
+    }
+
     /** 解析 `2026-W50` → (2026, 50)。格式不对返回 null。 */
     fun parseWeek(weekKey: String): Pair<Int, Int>? {
         val parts = weekKey.split("-W")
@@ -56,15 +71,11 @@ object WeekUtil {
     /**
      * 某一 ISO 周包含的 7 天，周一到周日，形如 `2026-12-07`。
      *
-     * 起点从 1 月 4 日算：ISO 8601 规定"第 1 周是包含 1 月 4 日的那一周"，
-     * 所以 1 月 4 日必然在第 1 周，它的周一就是第 1 周的周一。
-     * 比 `with(weekOfWeekBasedYear())` 稳 —— 后者在跨年那几周容易偏。
+     * 直接复用 [startOfWeek]，**别再写第二套** —— 两套 ISO 周算法一旦漂移，
+     * 聚合就会把数据算到隔壁周去，而且是静默的。
      */
     fun daysOfWeek(weekKey: String): List<String> {
-        val (year, week) = parseWeek(weekKey) ?: return emptyList()
-        val monday = LocalDate.of(year, 1, 4)
-            .with(ISO.dayOfWeek(), 1)
-            .plusWeeks((week - 1).toLong())
+        val monday = startOfWeek(weekKey) ?: return emptyList()
         return (0 until 7).map { monday.plusDays(it.toLong()).format(DATE) }
     }
 }

@@ -33,10 +33,26 @@ class ClassRepository(private val context: Context) {
 
     // ------------------------------------------------------------------ 读
 
-    /** 展平成按年级、班级顺序排好的列表。 */
+    /**
+     * 展平成按年级、班级顺序排好的列表。
+     *
+     * **按班名里的数字排，不按 [ClassItem.seq] 排。** `seq` 只增不减（见文件头注释），
+     * 删掉 5 班再加一个「5班」拿到的是 seq=17，按 seq 排它会跑到最后一行末尾 ——
+     * 用户看到的是一堆「1 2 3 4 6 7 … 16 5」。
+     * 班名不是数字的（「实验班」）排在数字班之后，组内按班名字典序。
+     */
     @Synchronized
     fun load(): List<RoomInfo> = readBlocks().flatMap { block ->
-        block.classes.sortedBy { it.seq }.map { RoomInfo(block.name, it.label, it.id) }
+        block.classes
+            .sortedWith(
+                compareBy(
+                    { displayOrderOf(it.label).first },
+                    { displayOrderOf(it.label).second },
+                    { it.label },
+                    { it.seq }
+                )
+            )
+            .map { RoomInfo(block.name, it.label, it.id) }
     }
 
     fun labelExists(grade: String, label: String): Boolean {
@@ -231,9 +247,24 @@ class ClassRepository(private val context: Context) {
             )
         }
 
+    /**
+     * 班名的排序键：(是否非数字, 班号)。
+     *
+     * 「17班」→ (0, 17)；「实验班」→ (1, 0) 排在所有数字班之后。
+     * 只看末尾的数字，所以「高一17班」这种写法也能排对。
+     */
+    private fun displayOrderOf(label: String): Pair<Int, Int> {
+        val core = label.removeSuffix("班").trim()
+        val digits = TRAILING_DIGITS.find(core)?.value?.toIntOrNull()
+        return if (digits != null) 0 to digits else 1 to 0
+    }
+
     companion object {
         private const val FILE_NAME = "classes.json"
         private const val ASSET_NAME = "classes.json"
+
+        /** 班名末尾的连续数字，「高一17班」→ 17。 */
+        private val TRAILING_DIGITS = Regex("(\\d+)$")
 
         /** classes.json 里没写 school 时用这个。换学校改这里或改 assets 都行。 */
         const val DEFAULT_SCHOOL = "弘益高级中学"

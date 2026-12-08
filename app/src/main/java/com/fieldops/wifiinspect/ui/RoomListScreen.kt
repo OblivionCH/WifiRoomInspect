@@ -174,10 +174,13 @@ fun RoomListScreen(
 
     addTarget?.let { grade ->
         val suggested = remember(grade, state.classes) {
-            val nums = state.classesOf(grade).mapNotNull {
-                it.label.removeSuffix("班").trim().toIntOrNull()
-            }
-            "${(nums.maxOrNull() ?: 0) + 1}班"
+            val used = state.classesOf(grade)
+                .mapNotNull { TRAILING_DIGITS.find(it.label.removeSuffix("班").trim())?.value?.toIntOrNull() }
+                .toSet()
+            // 找**最小空缺**，不是 max+1。删了 5 班再加回来，默认就填「5班」，
+            // 加完正好落回第 5 格 —— max+1 会建议「17班」，逼用户自己想起 5 这个洞
+            val next = generateSequence(1) { it + 1 }.first { it !in used }
+            "${next}班"
         }
         AddClassDialog(
             grade = grade,
@@ -258,14 +261,31 @@ private fun ListHeader(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        // 周次（2026-W48）只做落盘目录名，界面上一律显示日期区间
+                        // 周次只做落盘目录名，界面上一律用教学周号和日期区间。
+                        // 「第 15 周」放在日期后面，是现场最关心的口径
                         text = when {
                             state.dateKey.isEmpty() -> "日期 —"
-                            state.isCurrentWeek -> "日期 ${state.dateKey}"
-                            else -> "${state.weekStart} ~ ${state.weekEnd}"
+                            state.isCurrentWeek -> buildString {
+                                append(state.dateKey)
+                                // 没设过教学周就用这格提示去哪儿设。否则这个功能
+                                // 在界面上完全不可见，没人会主动去日历里翻。
+                                // 「开学前」和「没设置」要分开：设了但还没到开学那天，
+                                // 提示"去设置"会让人以为设置没生效
+                                when {
+                                    state.termWeekNo != null -> append(" · 第 ${state.termWeekNo} 周")
+                                    state.termAnchor == null -> append(" · 设置教学周")
+                                    else -> append(" · 开学前")
+                                }
+                            }
+                            else -> buildString {
+                                state.termWeekNo?.let { append("第 $it 周 · ") }
+                                append("${state.weekStart} ~ ${state.weekEnd}")
+                            }
                         },
                         color = scheme.onPrimary,
-                        style = MaterialTheme.typography.labelSmall
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Spacer(Modifier.width(4.dp))
                     Text(
@@ -327,7 +347,8 @@ private fun ListHeader(
                 )
                 Spacer(Modifier.weight(1f))
                 Text(
-                    text = "正在看 ${state.weekStart} ~ ${state.weekEnd} · 只读",
+                    text = state.termWeekNo?.let { "正在看 第 $it 周 · 只读" }
+                        ?: "正在看 ${state.weekStart} ~ ${state.weekEnd} · 只读",
                     color = scheme.onPrimary.copy(alpha = 0.8f),
                     fontSize = 11.sp
                 )
@@ -735,3 +756,6 @@ private fun AddClassDialog(
         }
     )
 }
+
+/** 班名末尾的连续数字：「高一17班」→ 17。建议默认班号时用来找最小的空缺。 */
+private val TRAILING_DIGITS = Regex("(\\d+)$")

@@ -15,8 +15,10 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -37,6 +39,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.fieldops.wifiinspect.data.TermAnchor
+import com.fieldops.wifiinspect.data.TermWeek
 import com.fieldops.wifiinspect.util.WeekUtil
 import java.time.LocalDate
 import java.time.YearMonth
@@ -63,12 +67,22 @@ internal fun CalendarSheet(
     state: InspectionUiState,
     onPickWeek: (String) -> Unit,
     onBackToCurrent: () -> Unit,
+    onSetTermStart: (LocalDate) -> Unit,
+    onSetTermWeek: (Int) -> Unit,
+    onClearTerm: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val today = remember { LocalDate.now() }
     var month by remember { mutableStateOf(YearMonth.from(today)) }
+    var showTermSettings by remember { mutableStateOf(false) }
+
+    // 教学周只在设置过之后才占位置：没设置就把整个「周」列收掉，
+    // 宁可少一列，也不留一列空白让人以为界面坏了
+    val anchor = state.termAnchor
+    val showWeekCol = anchor != null
+    val todayWeekNo = remember(anchor, today) { TermWeek.weekNoOf(anchor, today) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -78,6 +92,9 @@ internal fun CalendarSheet(
         Column(
             Modifier
                 .fillMaxWidth()
+                // 加了「第几周」那一列和教学周设置行之后，内容比弹层高，
+                // 小屏 / 大字体下不加滚动会把底部按钮切掉
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp)
                 .navigationBarsPadding()
         ) {
@@ -89,9 +106,52 @@ internal fun CalendarSheet(
                 )
                 Spacer(Modifier.weight(1f))
                 Text(
-                    text = if (state.isCurrentWeek) "本周" else "历史记录",
+                    // 右上角这处小字报「正在看的这一周是第几周」——
+                    // 日历上一次只选了"哪一周"，这里给出它的教学周号，两者才对得上
+                    text = when {
+                        state.termWeekNo != null -> "正在看 第 ${state.termWeekNo} 周"
+                        state.isCurrentWeek -> "本周"
+                        else -> "历史记录"
+                    },
                     fontSize = 12.sp,
                     color = if (state.isCurrentWeek) scheme.primary else scheme.onSurfaceVariant
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            // 教学周设置入口。放在日历里而不是主页：它和"选哪一周"是同一件事的两面，
+            // 主页顶部那块地方留给日期和进度，塞不下第三个入口
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(scheme.surfaceVariant.copy(alpha = 0.45f))
+                    .clickable { showTermSettings = true }
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("教学周", fontSize = 12.sp, color = scheme.onSurfaceVariant)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = todayWeekNo?.let { "本周是第 $it 周" }
+                        ?: if (anchor == null) "未设置" else "还没开学",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (todayWeekNo == null) scheme.onSurfaceVariant else scheme.primary
+                )
+                if (anchor != null) {
+                    Text(
+                        text = " · 开学 ${anchor.startLabel}",
+                        fontSize = 11.sp,
+                        color = scheme.onSurfaceVariant
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                Text(
+                    text = if (anchor == null) "去设置 ›" else "设置 ›",
+                    fontSize = 12.sp,
+                    color = scheme.primary
                 )
             }
 
@@ -129,7 +189,7 @@ internal fun CalendarSheet(
                 }
             }
 
-            WeekdayHeader()
+            WeekdayHeader(showWeek = showWeekCol)
 
             Spacer(Modifier.height(2.dp))
 
@@ -138,6 +198,9 @@ internal fun CalendarSheet(
                 today = today,
                 todayWeek = state.todayWeek,
                 daysWithData = state.daysWithData,
+                termAnchor = anchor,
+                viewedWeekNo = state.termWeekNo,
+                showWeekCol = showWeekCol,
                 onPickWeek = onPickWeek
             )
 
@@ -152,7 +215,11 @@ internal fun CalendarSheet(
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    text = "有记录 · 点它切到那一周",
+                    text = if (showWeekCol) {
+                        "有记录 · 点它切到那一周；右侧数字 = 第几教学周"
+                    } else {
+                        "有记录 · 点它切到那一周"
+                    },
                     fontSize = 11.sp,
                     color = scheme.onSurfaceVariant
                 )
@@ -186,10 +253,29 @@ internal fun CalendarSheet(
             Spacer(Modifier.height(10.dp))
         }
     }
+
+    if (showTermSettings) {
+        TermSettingsDialog(
+            anchor = anchor,
+            onSetStart = { date ->
+                showTermSettings = false
+                onSetTermStart(date)
+            },
+            onSetWeek = { week ->
+                showTermSettings = false
+                onSetTermWeek(week)
+            },
+            onClear = {
+                showTermSettings = false
+                onClearTerm()
+            },
+            onDismiss = { showTermSettings = false }
+        )
+    }
 }
 
 @Composable
-private fun WeekdayHeader() {
+private fun WeekdayHeader(showWeek: Boolean) {
     val scheme = MaterialTheme.colorScheme
     val names = listOf("一", "二", "三", "四", "五", "六", "日")
     Row(Modifier.fillMaxWidth()) {
@@ -200,6 +286,18 @@ private fun WeekdayHeader() {
             ) {
                 Text(
                     text = name,
+                    fontSize = 11.sp,
+                    color = scheme.onSurfaceVariant
+                )
+            }
+        }
+        if (showWeek) {
+            Box(
+                Modifier.width(WEEK_COL).height(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "周",
                     fontSize = 11.sp,
                     color = scheme.onSurfaceVariant
                 )
@@ -220,16 +318,24 @@ private fun MonthGrid(
     today: LocalDate,
     todayWeek: String,
     daysWithData: Set<String>,
+    termAnchor: TermAnchor?,
+    viewedWeekNo: Int?,
+    showWeekCol: Boolean,
     onPickWeek: (String) -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
     val firstDay = month.atDay(1)
     // ISO：周一 = 1，周日 = 7。月初前面要空出 (dayOfWeek - 1) 格
     val leadingBlanks = firstDay.dayOfWeek.value - 1
     val totalCells = leadingBlanks + month.lengthOfMonth()
     val rows = (totalCells + 6) / 7
+    // 每行就是一周，行首那一格（可能落在上个月）的日期决定这一行的周号
+    val gridStart = firstDay.minusDays(leadingBlanks.toLong())
 
     Column {
         repeat(rows) { row ->
+            val rowStart = gridStart.plusDays((row * 7).toLong())
+            val rowWeekNo = TermWeek.weekNoOf(termAnchor, rowStart)
             Row(Modifier.fillMaxWidth()) {
                 repeat(7) { col ->
                     val index = row * 7 + col
@@ -254,12 +360,38 @@ private fun MonthGrid(
                         Spacer(Modifier.weight(1f).height(CELL_HEIGHT))
                     }
                 }
+                if (showWeekCol) {
+                    Box(
+                        Modifier.width(WEEK_COL).height(CELL_HEIGHT),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (rowWeekNo != null) {
+                            Text(
+                                text = rowWeekNo.toString(),
+                                fontSize = 11.sp,
+                                fontWeight = if (rowWeekNo == viewedWeekNo) {
+                                    FontWeight.Bold
+                                } else {
+                                    FontWeight.Normal
+                                },
+                                color = if (rowWeekNo == viewedWeekNo) {
+                                    scheme.primary
+                                } else {
+                                    scheme.onSurfaceVariant
+                                }
+                            )
+                        }
+                    }
+                }
             }
         }
     }
 }
 
 private val CELL_HEIGHT = 44.dp
+
+/** 右侧「第几周」那一列的宽度。只放两位数字，表头的「周」字也在这一列。 */
+private val WEEK_COL = 22.dp
 
 @Composable
 private fun DayCell(
