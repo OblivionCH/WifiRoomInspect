@@ -220,12 +220,16 @@ class InspectionViewModel(application: Application) : AndroidViewModel(applicati
             }
 
             result.onSuccess { r ->
+                // 首次测速时把当时的 SSID 记成这个班的「期望 WiFi」。
+                // 只在为空时写：万一这次就是在错的班上测的，不能把正确值覆盖掉
+                val currentSsid = _state.value.wifi.ssid
                 val manifest = withContext(Dispatchers.IO) {
                     runCatching {
                         store.updateRoom(week, room.id, room.grade) { rec ->
                             rec.copy(
                                 net = r.toSnapshot(),
-                                status = if (r.normal) RoomStatus.NORMAL.name else RoomStatus.ABNORMAL.name
+                                status = if (r.normal) RoomStatus.NORMAL.name else RoomStatus.ABNORMAL.name,
+                                expectedSsid = rec.expectedSsid ?: currentSsid
                             )
                         }
                     }.getOrNull()
@@ -257,6 +261,31 @@ class InspectionViewModel(application: Application) : AndroidViewModel(applicati
         netJob = null
         _liveSpeed.value = 0.0
         _state.update { it.copy(netRunning = false, netStage = null, message = "已取消测试") }
+    }
+
+    /**
+     * 把当前连着的 WiFi 记成这个班的期望值。
+     *
+     * 用于「第一次就测错了班」的情况：那次测试会把错的 SSID 写进期望值，
+     * 之后每次进来都提示不一致。给一个显式的重记入口，比让用户清数据好。
+     */
+    fun rememberCurrentSsid(room: RoomInfo) {
+        val week = _state.value.week
+        val ssid = _state.value.wifi.ssid ?: return
+        if (week.isEmpty()) return
+        viewModelScope.launch {
+            val manifest = withContext(Dispatchers.IO) {
+                runCatching {
+                    store.updateRoom(week, room.id, room.grade) { it.copy(expectedSsid = ssid) }
+                }.getOrNull()
+            }
+            _state.update {
+                it.copy(
+                    manifest = manifest ?: it.manifest,
+                    message = "已把「$ssid」记为本班 WiFi"
+                )
+            }
+        }
     }
 
     fun refreshWifi() {

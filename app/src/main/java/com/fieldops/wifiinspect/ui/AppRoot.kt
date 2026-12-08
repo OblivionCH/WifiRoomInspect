@@ -80,12 +80,16 @@ fun AppRoot(vm: InspectionViewModel = viewModel()) {
         // 进入详情时以磁盘为准校正一次，防止清单和文件不同步
         LaunchedEffect(selectedRoom.id, state.week) { vm.refreshRoom(selectedRoom) }
 
+        var showPicker by remember { mutableStateOf(false) }
+
         RoomDetailScreen(
             room = selectedRoom,
             state = state,
             liveSpeed = liveSpeed,
             snackbarHostState = snackbarHostState,
             onBack = { selectedRoomId = null },
+            onPickClass = { showPicker = true },
+            onRememberSsid = { vm.rememberCurrentSsid(selectedRoom) },
             onArchive = { uri -> vm.archiveFromPicker(selectedRoom, uri) },
             onCaptureNet = { bitmap -> vm.archiveNetBitmap(selectedRoom, bitmap) },
             onDeleteShot = { shot -> vm.deleteShot(selectedRoom, shot) },
@@ -94,6 +98,18 @@ fun AppRoot(vm: InspectionViewModel = viewModel()) {
             onRefreshWifi = vm::refreshWifi,
             imageFileOf = { fileName -> vm.imageFile(selectedRoom, fileName) }
         )
+
+        if (showPicker) {
+            ClassPickerSheet(
+                state = state,
+                currentId = selectedRoom.id,
+                onPick = { room ->
+                    showPicker = false
+                    selectedRoomId = room.id
+                },
+                onDismiss = { showPicker = false }
+            )
+        }
 
         BackHandler { selectedRoomId = null }
     }

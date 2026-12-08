@@ -114,11 +114,22 @@ files/inspection/periods/
 
 ## 三、WiFi 自动切换连接
 
+### 现场事实（2026-12-08 确认）
+
+> **每个班的 SSID 都不同；开放网络，没有密码，可以直接连。**
+
+这条把方案的选择面收窄了很多，先记结论：
+
+- ✅ **SSID 唯一** → "按班切 WiFi"这个需求成立。原来最担心的"全校一个 SSID 多 AP、要切的是就近 AP"不成立，那是系统漫游的活，App 管不了
+- ✅ **开放网络** → 用 `WifiNetworkSpecifier` 时不需要 `setWpa2Passphrase`，也不需要 `WifiEnterpriseConfig`（最难处理、各家 ROM 差异最大的那条路直接绕开了）
+- ✅ **无密码** → 不存在凭据保存、认证失败重试这类问题
+- ⚠️ 仍要确认：连上之后有没有 Portal 认证页（网页登录）。如果有，自动切换只能省掉"选网络"，登录这步省不掉
+
 ### 先给结论
 
-**「选到班级就自动连上对应 WiFi，用户什么都不用点」在现在的 Android 上做不到。**
+**「选到班级就自动连上对应 WiFi，用户什么都不用点」仍然做不到，但可以做到"只点一次"。**
 
-不是权限没给够，是 Android 10（API 29）起从系统层面关掉了这条路：
+不是权限没给够，是 Android 10（API 29）起从系统层面关掉了：
 
 - `WifiManager.addNetwork()` 在 API 29 被废弃，API 30 起对普通 App 直接返回 -1
 - `WifiManager.enableNetwork()` 同样被限制，只有系统 App / Device Owner 能用
@@ -126,11 +137,11 @@ files/inspection/periods/
 
 能做的是下面三条路，各有取舍。
 
-### 路 1：`WifiNetworkSpecifier`（能"连上"，但是临时连接）
+### 路 1：`WifiNetworkSpecifier`（推荐，开放网络下最顺）
 
 ```kotlin
 val spec = WifiNetworkSpecifier.Builder()
-    .setSsid("一教一学-高一1班")
+    .setSsid("一教一学-高一1班")   // 开放网络，不用再 setWpa2Passphrase
     .build()
 val request = NetworkRequest.Builder()
     .addTransportType(TRANSPORT_WIFI)
@@ -141,11 +152,12 @@ connectivityManager.requestNetwork(request, callback)
 
 - **系统会弹一个确认框**（"「班级巡检」想要连接到 XXX"），用户点「连接」才建立 —— 也就是至少要一次点击，做不到全自动
 - 这个连接**属于 App**，`unregisterNetworkCallback()` 或 App 退出就断开，也不会存进系统 WiFi 列表
+- 对巡检场景来说"App 退出即断"反而是优点：每个班 SSID 不同，本来就该走一个断一个，不会把系统 WiFi 列表塞满 48 条记录
 - 连上之后，测速流量必须**绑到这个 Network** 上，否则会走系统默认网络（可能还是上一个班的 WiFi 或移动数据）：
   - HTTP：`network.openConnection(url)` 代替 `url.openConnection()`
   - TCP：`network.socketFactory.createSocket(host, port)` 代替 `Socket()`
 - 需要定位权限（已有）
-- **校园网如果是 WPA2-Enterprise（802.1X 账号密码）**，要额外构造 `WifiEnterpriseConfig`，而且各家 ROM 的表现差异大
+- 开放网络不需要凭据，所以原来担心的 Enterprise 差异、认证失败重试都不存在
 
 ### 路 2：`WifiNetworkSuggestion`（"建议"给系统，不保证何时连）
 
@@ -165,36 +177,29 @@ startActivity(Intent(Settings.Panel.ACTION_WIFI))  // Android 10+ 悬浮半屏�
 
 - 不离开 App，弹出系统的 WiFi 面板，用户点一下目标 SSID
 - 零权限坑，任何 ROM 都行，Portal 认证也照常走
-- 缺点：不是"自动"
+- 缺点：不是"自动"，而且 48 个班的 SSID 混在一起，得自己找
 
 ### 推荐做法
 
-**分两步走，先做便宜的那一半。**
+**分两步走。**
 
-第一步（小改动，1~2 小时）：
+第一步（小改动）：
 
-1. 每班第一次测速成功时，把当时的 SSID 记进 manifest 的 room 记录（`ssid` 字段）
-2. 详情页「网络连接」卡片，当**记录里的 SSID ≠ 当前 SSID** 时，显示一行醒目提示：
-   `这个班上次连的是「一教一学-高一1班」，当前是「XXX」`
-   旁边一个按钮「切换」→ 打开系统 WiFi 面板（路 3）
-3. 顺手把"这个班的预期 SSID"显示在卡片上，现场一眼能对上
+1. 每班第一次测速成功时，把当时的 SSID 记进 manifest 的 room 记录（`expectedSsid` 字段）
+2. 详情页「网络连接」卡片，当**期望 SSID ≠ 当前 SSID** 时，显示醒目提示：
+   `这个班应连「一教一学-高一1班」，当前是「XXX」`
+   旁边两个动作：「切换」→ 打开系统 WiFi 面板（路 3）；「按当前 WiFi 重记」→ 修正记错的期望值
+3. 期望 SSID 也显示在卡片上，现场一眼对得上
 
-第二步（可选，工作量大）：
+第二步（主要工作量在改造 `NetProbe`）：
 
-- 上路 1：按钮改成直接 `requestNetwork`，用户在系统框点一次「连接」就连上，测速自动绑到该 Network
-- 需要改造 `NetProbe`：所有 HTTP/TCP 出口都从 `Network` 取，而不是默认路由
-- 必须处理"连不上/超时/Enterprise 认证失败"三种降级，回落到路 3
-
-### 必须先确认的两个现场事实
-
-这两个决定第二步值不值得做：
-
-1. **每个班的 SSID 是不是真的不同？** 如果全校只有一个 SSID（很多学校是一个 SSID 多 AP），那"按班切 WiFi"这个需求本身就不成立 —— 真正要切的是"连到离这个教室最近的那个 AP"，那是系统漫游的事，App 管不了。
-2. **连上之后还要不要过 Portal 认证页？** 如果需要，自动切换只能省掉"选网络"这一步，"网页登录"这步省不掉。
+- 「切换」改成直接 `requestNetwork`，用户在系统框点一次「连接」就连上
+- `NetProbe` 所有 HTTP / TCP 出口改成从 `Network` 取，而不是默认路由
+- 必须处理"连不上 / 超时 / 目标不在范围"三种降级，回落到路 3
 
 ### 顺带说明一个现有行为
 
-现在 `WifiStateHelper` 已经能读到当前 SSID（1.5.2 补了 `ACCESS_WIFI_STATE` 之后确认可用），所以"记录每班 SSID + 比对 + 提醒"这半边不需要任何新权限。
+`WifiStateHelper` 已经能读到当前 SSID（1.5.2 补了 `ACCESS_WIFI_STATE` 之后确认可用），所以"记录每班 SSID + 比对 + 提醒"这半边不需要任何新权限。
 
 ---
 

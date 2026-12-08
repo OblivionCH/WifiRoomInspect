@@ -1,0 +1,215 @@
+package com.fieldops.wifiinspect.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.fieldops.wifiinspect.data.RoomInfo
+
+/**
+ * 班级快速切换弹层。
+ *
+ * 为什么用底部弹层而不是对话框：48 个格子对话框装不下，得在很窄的区域里滚；
+ * 弹层可以拉到半屏以上，手指也够得着，往下滑就关掉。
+ *
+ * 格子配色和主页列表完全一致（白 / 浅黄 / 浅绿），现场不用重新学一套图例。
+ * 当前正在看的班用一圈主色描边标出来，避免"点了半天还在原来这个班"。
+ *
+ * 底部固定「下一个未完成」—— 现场最常见的动作就是"接着往下走"，
+ * 有这个按钮就不用回主页再找。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ClassPickerSheet(
+    state: InspectionUiState,
+    currentId: String,
+    onPick: (RoomInfo) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scheme = MaterialTheme.colorScheme
+    val grades = state.classes.map { it.grade }.distinct()
+    val nextUndone = nextUndoneRoom(state, currentId)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = scheme.surface
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp)
+                .navigationBarsPadding()
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "切换到班级",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.weight(1f))
+                Text(
+                    text = "${state.doneCount}/${state.totalCount} 已完成",
+                    fontSize = 12.sp,
+                    color = scheme.onSurfaceVariant
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            // 高度给个上限，让弹层最多占屏幕大半；内容再多就在里面滚
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(4),
+                modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                grades.forEach { grade ->
+                    item(key = "g-$grade", span = { GridItemSpan(maxLineSpan) }) {
+                        Text(
+                            text = grade,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = scheme.primary,
+                            modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
+                        )
+                    }
+                    items(items = state.classesOf(grade), key = { it.id }) { room ->
+                        PickerTile(
+                            room = room,
+                            record = state.manifest.rooms[room.id],
+                            selected = room.id == currentId,
+                            onClick = { onPick(room) }
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(
+                    onClick = { nextUndone?.let(onPick) },
+                    enabled = nextUndone != null,
+                    modifier = Modifier.weight(1f).height(42.dp)
+                ) {
+                    Text("下一个未完成", fontSize = 14.sp)
+                }
+                Button(
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f).height(42.dp)
+                ) {
+                    Text("关闭", fontSize = 14.sp)
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+/** 从当前班往后找第一个还没归档的；到末尾就从头绕一圈。全都完成时返回 null。 */
+private fun nextUndoneRoom(state: InspectionUiState, currentId: String): RoomInfo? {
+    val list = state.classes
+    if (list.isEmpty()) return null
+    val start = list.indexOfFirst { it.id == currentId }.coerceAtLeast(0)
+    for (offset in 1..list.size) {
+        val room = list[(start + offset) % list.size]
+        if (state.manifest.rooms[room.id]?.done != true) return room
+    }
+    return null
+}
+
+@Composable
+private fun PickerTile(
+    room: RoomInfo,
+    record: com.fieldops.wifiinspect.data.RoomRecord?,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    val done = record?.done == true
+    val testedOnly = !done && record?.net != null
+
+    val container = when {
+        done -> scheme.primaryContainer
+        testedOnly -> scheme.tertiaryContainer
+        else -> scheme.surface
+    }
+    val contentColor = when {
+        done -> scheme.onPrimaryContainer
+        testedOnly -> scheme.onTertiaryContainer
+        else -> scheme.onSurface
+    }
+    val subtitle = when {
+        done -> "已完成"
+        testedOnly -> "待归档"
+        else -> "待巡检"
+    }
+
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(46.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(container)
+            // 当前这个班用主色粗描边，别的用普通细边 —— 不然一眼看不出自己在哪
+            .border(
+                BorderStroke(if (selected) 2.dp else 1.dp, if (selected) scheme.primary else scheme.outline.copy(alpha = 0.3f)),
+                RoundedCornerShape(10.dp)
+            )
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.padding(horizontal = 4.dp)
+        ) {
+            Text(
+                text = room.labelDisplay,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = contentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                fontSize = 9.sp,
+                color = contentColor.copy(alpha = 0.8f),
+                maxLines = 1
+            )
+        }
+    }
+}

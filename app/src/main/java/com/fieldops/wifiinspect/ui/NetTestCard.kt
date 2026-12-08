@@ -10,6 +10,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -84,6 +85,7 @@ fun NetTestCard(
     ssid: String?,
     onStart: () -> Unit,
     onCancel: () -> Unit,
+    onPickClass: () -> Unit,
     onCapture: (Bitmap) -> Unit,
     onCaptureFailed: () -> Unit,
     beforeCapture: suspend () -> Unit,
@@ -135,13 +137,18 @@ fun NetTestCard(
         trailing = {
             // 学校 · 班级。日期不在这里 —— 下面「测试时间」已经是完整日期时间了，
             // 两处都写是重复。学校名放这一行是为了让归档截图自己说明「哪个学校」，
-            // 而且标题行本来就在裁剪范围内，不额外占高度
+            // 而且标题行本来就在裁剪范围内，不额外占高度。
+            // 点它可以弹班级选择（不加 ▾ 之类的角标，那是要进归档图的）
             Text(
                 text = if (schoolName.isBlank()) room.fullName else "$schoolName · ${room.fullName}",
                 fontSize = 12.sp,
                 color = scheme.onSurfaceVariant,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(onClick = onPickClass)
+                    .padding(horizontal = 4.dp, vertical = 2.dp)
             )
         }
     ) {

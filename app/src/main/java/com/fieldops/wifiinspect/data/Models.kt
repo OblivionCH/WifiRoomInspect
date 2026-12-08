@@ -124,7 +124,16 @@ data class RoomRecord(
     val status: String? = null,
     val updatedAt: Long = 0L,
     val shots: List<ShotRecord> = emptyList(),
-    val net: NetSnapshot? = null
+    val net: NetSnapshot? = null,
+    /**
+     * 这个班**应该**连的 WiFi 名字。
+     *
+     * 每个班的 SSID 是固定的，所以首次测速时把当时的 SSID 记下来，
+     * 以后进这个班就能比对：当前连的不是它，说明走错班或者连错了 AP。
+     * 只在为空时写入，不覆盖 —— 否则在错误的 WiFi 上测一次，
+     * 期望值就被污染成错的了。要改得靠 UI 上的「按当前 WiFi 重记」。
+     */
+    val expectedSsid: String? = null
 ) {
     val statusEnum: RoomStatus? get() = RoomStatus.fromName(status)
     val shotCount: Int get() = shots.size
@@ -145,6 +154,7 @@ data class RoomRecord(
         put("updatedAt", updatedAt)
         put("shots", JSONArray().apply { shots.forEach { put(it.toJson()) } })
         put("net", net?.toJson() ?: JSONObject.NULL)
+        put("expectedSsid", expectedSsid ?: JSONObject.NULL)
     }
 
     companion object {
@@ -162,7 +172,12 @@ data class RoomRecord(
                 status = if (json.isNull("status")) null else json.optString("status").ifEmpty { null },
                 updatedAt = json.optLong("updatedAt", 0L),
                 shots = shots,
-                net = NetSnapshot.fromJson(json.optJSONObject("net"))
+                net = NetSnapshot.fromJson(json.optJSONObject("net")),
+                expectedSsid = if (json.isNull("expectedSsid")) {
+                    null
+                } else {
+                    json.optString("expectedSsid").ifEmpty { null }
+                }
             )
         }
     }

@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -110,6 +111,8 @@ fun RoomDetailScreen(
     liveSpeed: Double,
     snackbarHostState: SnackbarHostState,
     onBack: () -> Unit,
+    onPickClass: () -> Unit,
+    onRememberSsid: () -> Unit,
     onArchive: (Uri) -> Unit,
     onCaptureNet: (Bitmap) -> Unit,
     onDeleteShot: (ShotRecord) -> Unit,
@@ -169,19 +172,33 @@ fun RoomDetailScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val openWifiList: () -> Unit = {
-        val intent = Intent(Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        runCatching { context.startActivity(intent) }.onFailure {
-            Toast.makeText(context, "无法打开系统 WiFi 列表", Toast.LENGTH_SHORT).show()
-        }
-    }
-
     // 有定位权限但系统定位开关关着时，SSID 同样读不到，直接把人送到那个开关
     val openLocationSettings: () -> Unit = {
         val intent = Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         runCatching { context.startActivity(intent) }.onFailure {
             Toast.makeText(context, "无法打开定位设置", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /**
+     * 打开 WiFi 列表。
+     *
+     * Android 10+ 优先用 [Settings.Panel.ACTION_WIFI]：那是一个悬浮半屏面板，
+     * 不离开 App，选完网络直接回来，比跳整个「设置」页再返回快得多。
+     * 面板不可用（个别 ROM 没实现）或系统太老，退回完整的 WiFi 设置页。
+     */
+    val openWifiList: () -> Unit = {
+        val panel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching { context.startActivity(Intent(Settings.Panel.ACTION_WIFI).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess
+        } else {
+            false
+        }
+        if (!panel) {
+            val intent = Intent(Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            runCatching { context.startActivity(intent) }.onFailure {
+                Toast.makeText(context, "无法打开系统 WiFi 列表", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
@@ -218,17 +235,20 @@ fun RoomDetailScreen(
                     room = room,
                     dateKey = state.dateKey,
                     record = record,
-                    onBack = onBack
+                    onBack = onBack,
+                    onPickClass = onPickClass
                 )
             }
             item("network") {
                 NetworkCard(
                     wifi = state.wifi,
                     testApp = testApp,
+                    expectedSsid = record?.expectedSsid,
                     onOpenWifi = openWifiList,
                     onOpenTestApp = openTestApp,
                     onChangeApp = { showAppPicker = true },
                     onRefresh = onRefreshWifi,
+                    onRememberSsid = onRememberSsid,
                     onRequestPermission = {
                         locationLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
                     },
@@ -246,6 +266,7 @@ fun RoomDetailScreen(
                     ssid = state.wifi.ssid,
                     onStart = onRunNetTest,
                     onCancel = onCancelNetTest,
+                    onPickClass = onPickClass,
                     onCapture = onCaptureNet,
                     onCaptureFailed = {
                         Toast.makeText(
@@ -332,7 +353,13 @@ fun RoomDetailScreen(
 // ------------------------------------------------------------------ 顶部
 
 @Composable
-private fun DetailHeader(room: RoomInfo, dateKey: String, record: RoomRecord?, onBack: () -> Unit) {
+private fun DetailHeader(
+    room: RoomInfo,
+    dateKey: String,
+    record: RoomRecord?,
+    onBack: () -> Unit,
+    onPickClass: () -> Unit
+) {
     val scheme = MaterialTheme.colorScheme
     Column(
         Modifier
@@ -363,8 +390,13 @@ private fun DetailHeader(room: RoomInfo, dateKey: String, record: RoomRecord?, o
                 }
             }
         }
+        // 点班级名就弹班级选择 —— 不需要退回主页再点一次
         Row(
-            Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 18.dp),
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(onClick = onPickClass)
+                .padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 18.dp),
             verticalAlignment = Alignment.Bottom
         ) {
             Text(
@@ -387,6 +419,14 @@ private fun DetailHeader(room: RoomInfo, dateKey: String, record: RoomRecord?, o
                     style = MaterialTheme.typography.labelSmall
                 )
             }
+            Spacer(Modifier.weight(1f))
+            // 一个小三角，暗示这里能点开
+            Text(
+                text = "切换 ▾",
+                color = scheme.onPrimary.copy(alpha = 0.8f),
+                fontSize = 12.sp,
+                modifier = Modifier.padding(bottom = 10.dp)
+            )
         }
     }
 }
@@ -400,10 +440,12 @@ private fun DetailHeader(room: RoomInfo, dateKey: String, record: RoomRecord?, o
 private fun NetworkCard(
     wifi: WifiState,
     testApp: TestApp?,
+    expectedSsid: String?,
     onOpenWifi: () -> Unit,
     onOpenTestApp: () -> Unit,
     onChangeApp: () -> Unit,
     onRefresh: () -> Unit,
+    onRememberSsid: () -> Unit,
     onRequestPermission: () -> Unit,
     onOpenLocationSettings: () -> Unit
 ) {
@@ -421,6 +463,11 @@ private fun NetworkCard(
     // 名字读不到时给出可点的下一步：先要权限，权限有了就去开定位开关
     val needPermissionLink = wifi.connected && wifi.ssid == null && wifi.needsPermission
     val needLocationLink = wifi.connected && wifi.ssid == null && wifi.locationOff
+
+    // 每个班的 SSID 是固定的。记过期望值、当前又连得上，两者不一致就说明走错班了
+    val mismatch = expectedSsid != null &&
+        wifi.ssid != null &&
+        !wifi.ssid.equals(expectedSsid, ignoreCase = true)
 
     SectionCard("网络连接") {
         // 状态行只放状态和名字，操作链接挪到下面单独一行 ——
@@ -457,6 +504,37 @@ private fun NetworkCard(
             }
             Spacer(Modifier.width(8.dp))
             LinkAction(text = "刷新", onClick = onRefresh)
+        }
+
+        // 走错班 / 连错 AP：把「应该连哪个」直接摆出来，并给两个动作。
+        // 这是比权限提示更常见的错误 —— 人走错教室，测出来的是别人班的网
+        if (mismatch) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "本班应连「$expectedSsid」，当前是「${wifi.ssid}」",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = scheme.error,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = onOpenWifi,
+                    modifier = Modifier.height(34.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp)
+                ) {
+                    Text("切换 WiFi", fontSize = 12.sp)
+                }
+                OutlinedButton(
+                    onClick = onRememberSsid,
+                    modifier = Modifier.height(34.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp)
+                ) {
+                    Text("按当前重记", fontSize = 12.sp)
+                }
+            }
         }
 
         // 读不到名字时只给「下一步动作」，不再铺一段原理解释 ——
