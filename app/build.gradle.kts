@@ -70,6 +70,27 @@ dependencies {
 }
 
 /**
+ * 单元测试的公共配置。
+ *
+ * **测试的写法与边界见工程根目录的 `单元测试指南.md`** —— 一句话：只有不碰
+ * `android.*` / `org.json` 的纯 Kotlin 逻辑才能在这里测（所以周算法、教学周、
+ * 班序在，`TermCalendar` 的读写不在）。加功能时顺手给纯逻辑补用例，别等发版前补。
+ *
+ * `testLogging` 是为了让失败信息**直接在控制台看得见**：默认只打一行
+ * `ComparisonFailure at XxxTest.kt:73`，还得去开 HTML 报告才知道哪条断言、
+ * 期望值是什么。开了之后 `expected:<15> but was:<16>` 直接打印出来。
+ */
+tasks.withType<Test>().configureEach {
+    testLogging {
+        events("passed", "skipped", "failed")
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+        showStandardStreams = false
+    }
+    // 断言里常有中文，Windows 控制台默认 GBK —— 定成 UTF-8 免得乱码
+    systemProperty("file.encoding", "UTF-8")
+}
+
+/**
  * 单元测试在**中文路径**下的绕行（本工程放在 `F://网络巡查//`）。
  *
  * 现象：`gradle test` 报 `ClassNotFoundException: ...WeekUtilTest` —— 类明明编译出来了
@@ -81,6 +102,8 @@ dependencies {
  *
  * 处理：执行前把 classpath 里属于本工程的条目全部复制到纯 ASCII 的临时目录，
  * 用副本替换原条目。工程搬到纯英文路径后，这段只是多复制几 MB，不影响结果。
+ *
+ * **不要删这段**：删掉之后测试会在启动阶段就挂，报的错还完全看不出跟路径有关。
  */
 tasks.withType<Test>().configureEach {
     val stageRoot = File(System.getProperty("java.io.tmpdir") ?: "C:/", "wifiinspect-unit-test")

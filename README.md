@@ -8,6 +8,15 @@
 - 每班一张截图，按日期自动命名，最后一键导出 zip
 - Kotlin + Jetpack Compose，单 Activity
 
+**配套文档**（都在工程根目录）：
+
+| 文件 | 什么时候看 |
+|---|---|
+| `现场使用流程说明.md` | 巡检员出发前 / 现场遇到问题 |
+| `核查与美化报告.md` | 想知道"这版为什么这么改"—— 按版本一节一节记的决策与踩坑 |
+| `设计建议-周期与WiFi切换.md` | 想改周期/切换交互之前先看，里面是当时权衡过的方案 |
+| `单元测试指南.md` | **加功能、改大版本之前**。怎么跑测试、什么能测什么不能测、发版前的清单 |
+
 ---
 
 ## 一、功能清单
@@ -191,14 +200,16 @@ cd "/f/网络巡查/WifiRoomInspect"
 
 产物：`app/build/outputs/apk/release/app-release.apk`
 
-**自检命令**（改完代码建议先跑这两条，比装到手机上试快得多）：
+**自检：双击 `run-tests.bat`**（= lint + 全部单元测试，比装到手机上试快得多）
 
 ```bash
-/c/android-toolchain/gradle-8.9/bin/gradle lint --console=plain
-/c/android-toolchain/gradle-8.9/bin/gradle testDebugUnitTest --console=plain
+/c/android-toolchain/gradle-8.9/bin/gradle lint --console=plain              # 期望 No issues found.
+/c/android-toolchain/gradle-8.9/bin/gradle testDebugUnitTest --console=plain # 期望 0 failed
 ```
 
-期望输出分别是 `No issues found.` 和 `22 tests completed, 0 failed`（测试类在 `app/src/test/`：`WeekUtilTest` / `TermWeekTest` / `ClassOrderTest`）。
+测试类在 `app/src/test/`：`WeekUtilTest`（含逐日 1095 天自洽检查）/ `TermWeekTest` / `ClassOrderTest`。
+
+**这两个是硬门槛**：lint 不许有 warning、用例不许有 failed，过了才打包。改功能和发版前该做什么，见 **`单元测试指南.md`**（含"什么能测什么不能测"和发版清单）。
 
 **四个已经踩过的坑，工程里已修好，不用再动：**
 

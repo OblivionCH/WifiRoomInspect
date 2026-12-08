@@ -4,6 +4,9 @@ REM  Classroom Inspect - rebuild APK
 REM  Double click this file after editing rooms.json or code.
 REM  Requires: JDK + Android SDK + Gradle already installed at
 REM            C:\android-toolchain (see README.md)
+REM
+REM  Tip: run run-tests.bat first (lint + unit tests, ~1 min).
+REM       Building without it is how bugs reach the phone.
 REM ============================================================
 chcp 65001 >nul
 setlocal
