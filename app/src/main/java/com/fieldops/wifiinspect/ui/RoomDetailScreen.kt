@@ -695,24 +695,62 @@ private fun NetworkCard(
 
         Spacer(Modifier.height(10.dp))
 
-        OutlinedButton(
-            onClick = onOpenTestApp,
-            modifier = Modifier.fillMaxWidth().height(38.dp),
-            contentPadding = PaddingValues(horizontal = 8.dp)
-        ) {
-            Text("打开测试 App", fontSize = 13.sp)
-        }
-
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = testApp?.let { "测试 App：${it.displayName}" } ?: "未选测试 App",
-                fontSize = 11.sp,
-                color = scheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            LinkAction(text = if (testApp == null) "选择" else "更换", onClick = onChangeApp)
+        // 测试 App 这一行本身就是入口：点名字直接打开，右边「更换」换一个。
+        //
+        // 原来这里还有个「打开测试 App」的全宽按钮（38dp），加上下面这行说明，
+        // 一个低频动作占了两行高度。而它确实低频 —— App 自己就能测速，
+        // 第三方 App 只是拿来对比的。压成一行之后，卡片整体短了一截。
+        //
+        // 代价是可发现性：11sp 灰字没人会想到能点。所以名字用正文色 + Medium，
+        // 后面加个 ↗ 暗示"跳到外部 App"，未选时直接用主色的「＋ 选择测试 App」。
+        if (testApp == null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { onOpenTestApp() }
+                    .padding(vertical = 10.dp, horizontal = 2.dp)
+            ) {
+                Text(
+                    text = "＋ 选择测试 App",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = scheme.primary
+                )
+            }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onOpenTestApp() }
+                        .padding(vertical = 10.dp, horizontal = 2.dp)
+                ) {
+                    Text(
+                        text = "测试 App",
+                        fontSize = 11.sp,
+                        color = scheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    // fill = false：名字短的时候不要把 ↗ 推到右边去
+                    Text(
+                        text = testApp.displayName,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = scheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Spacer(Modifier.width(3.dp))
+                    // ↗ 表示"跳到别的 App"，比另配一个图标资源省事，含义也够
+                    Text(text = "↗", fontSize = 12.sp, color = scheme.primary)
+                }
+                LinkAction(text = "更换", onClick = onChangeApp)
+            }
         }
     }
 }
