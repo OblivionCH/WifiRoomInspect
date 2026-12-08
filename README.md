@@ -201,6 +201,12 @@ cd "/f/网络巡查/WifiRoomInspect"
 
 产物：`app/build/outputs/apk/release/app-release.apk`
 
+**发布到 GitHub Releases**（仓库里不存 APK，见 `.gitignore`；分发走 [Releases](https://github.com/OblivionCH/WifiRoomInspect/releases)）：
+
+网页上 → Releases → Draft a new release → tag 填版本号（如 `1.8.4`，不加 `v`，跟已有的保持一致）→ 上传 `apk/班级巡检-X.Y.Z.apk` → 发布。
+
+> **附件名请用英文**：GitHub 会把附件名的中文剥掉 —— `班级巡检-1.8.4.apk` 传上去会变成 `-1.8.4.apk`。上传时改名为 `ClassroomInspect-1.8.4.apk`，正文里说明一下中文名即可。
+
 **自检：双击 `run-tests.bat`**（= lint + 全部单元测试，比装到手机上试快得多）
 
 ```bash
