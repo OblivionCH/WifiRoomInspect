@@ -16,7 +16,7 @@
 - 按年级分组：**高一 / 高二 / 高三**，每个年级默认 16 个班，一行 4 个长方形格子平铺
 - **可增删班级**：年级标题右侧「＋」加班；移除走**管理模式**（顶部「管理」进入，或长按任一格子进入），点格子右上角红色 × 再确认（只移出清单，已归档截图不删）
 - 班级格子三态：**白底**待巡检 / **浅黄底**已测但没归档 / **浅绿底 + 小勾**已归档完成
-- 顶部标题右侧显示**版本号**（`v1.8.1`），下面一行是当天日期和总进度条（已完成/总数），每个年级标题旁显示本年级进度
+- 顶部标题右侧显示**版本号**（`v1.8.3`），下面一行是当天日期和总进度条（已完成/总数），每个年级标题旁显示本年级进度
 - **显示教学周号**：设过开学日期后，顶部显示 `2026-12-08 · 第 15 周`；没设置时显示「设置教学周」当入口
 - **点顶部那个日期胶囊**（`2026-12-08 · 第 15 周 ▾`）弹月历，翻看历史周：只有「有数据的日期」和「本周」能点，点任意一天切到它所属的**周**
 - 月历右侧一列是每一行对应的**教学周号**，正在看的那一周主色加粗
@@ -101,11 +101,13 @@
 **但界面上的单位是「周」**：一周跑一轮 48 个班，进度得是 43/48 而不是"今天测了几个"。所以 `PeriodAggregator` 每次把本周 7 个天目录合成一个只读视图 —— **只有「天」可写，周是投影**。聚合规则是"每个班取 `testedAt` 最新那条，截图跟着那条走"（不单独取最新图，否则会出现结论是周一的、图是周三的）。
 导出 zip 结构（平铺，落到 `Download/WiFiInspect/`）：
 ```
-2026-12-01.zip
+第15周_2026-12-01.zip
 ├── manifest.json
 ├── 2026-12-01_G1-01.png
 └── 2026-12-01_G2-03.png
 ```
+
+zip 文件名：设过教学周是 `第15周_2026-12-01.zip`，没设过是 `2026-12-01.zip`；导的是历史周时用日期区间 `第12周_2026-12-01至2026-12-07.zip`。同名重复导出系统会自动加 `(1)`，不覆盖。
 
 命名规则：`日期_班级ID.扩展名`
 
@@ -134,13 +136,14 @@
 
 ## 三、怎么编译出 APK
 
-- **已经编译好了**：`apk\班级巡检-1.8.2.apk`（6.3 MB，可直接装手机）。
+- **已经编译好了**：`apk\班级巡检-1.8.3.apk`（6.4 MB，可直接装手机）。
 > 改完 `classes.json` 或代码后，双击项目根目录的 `rebuild-apk.bat` 就会重新编译，产物在 `apk\app-release.apk`。
 
 **版本记录**
 
 | 版本 | 变更 |
 |---|---|
+| 1.8.3 | **整体优化与测试**（不加功能）：lint 从 2 errors + 6 warnings 打到 `No issues found.`；补 **22 个单元测试**（ISO 周算法含逐日 1095 天自洽检查、教学周、班级排序）；删掉 4 处死代码（`WeekUtil.overrideWeek` 系列、`switchWeek`、`disconnectRoomWifi`、`existingPeriods`/`periodSizeBytes`）；`collectAsState` → `collectAsStateWithLifecycle`；时间格式化改 `DateTimeFormatter` 常量（原来每次重组都 new 一个 `SimpleDateFormat`）；204 探测只读前 8KB body（认证页几百 KB 不该拖住测试）。顺手记下两个坑：中文路径下 Gradle 单元测试的 classpath 全废、`res/` 目录改名后 debug 的 merged_res 会从旧缓存恢复 |
 | 1.8.2 | **「测试时间」后面补教学周**（`测试时间 2026-12-08 17:05 · 第 15 周`）。这张卡片是要进归档图的（裁剪到结论行为止），所以周次必须长在这里 —— 学校翻到那张图才知道是第几周测的。周号按 **`testedAt` 那天**算，不是按今天、也不是按正在看的那一周 |
 | 1.8.1 | **顶部显示版本号**（`班级巡检 v1.8.1`）。装到手机上之后最常问的是"这台机器是哪个版本"，藏进设置页等于没有。读的是**已安装包**的 `versionName`，不是编译期常量 —— 问"现在装的是哪个版本"就该回答这个 APK 自己的版本 |
 | 1.8.0 | **教学周** + 班序修复。教学周存的是「某个周一是第几周」的**锚点**，不是"开学日期" —— 两个入口（按开学日期 / 指定当前周次）写同一条记录，语义是"以最近一次设置为准"；后者是校正用的，学校算第 3 周时自然周可能已过 4 周。日历右侧加一列周号，一行=一周，正在看的那行主色加粗。没设置时**不猜**默认值，主页显示「设置教学周」当入口。顺带修班序：`load()` 按 `seq` 排序 + 默认班号 `max+1`，导致删掉 5 班再加回来会跑到最后一行；改成按班名数字排 + 找最小空缺（`id`/`seq` 仍然不复用，避免新班继承旧班截图） |
@@ -188,10 +191,21 @@ cd "/f/网络巡查/WifiRoomInspect"
 
 产物：`app/build/outputs/apk/release/app-release.apk`
 
-**两个已经踩过的坑，工程里已修好，不用再动：**
+**自检命令**（改完代码建议先跑这两条，比装到手机上试快得多）：
+
+```bash
+/c/android-toolchain/gradle-8.9/bin/gradle lint --console=plain
+/c/android-toolchain/gradle-8.9/bin/gradle testDebugUnitTest --console=plain
+```
+
+期望输出分别是 `No issues found.` 和 `22 tests completed, 0 failed`（测试类在 `app/src/test/`：`WeekUtilTest` / `TermWeekTest` / `ClassOrderTest`）。
+
+**四个已经踩过的坑，工程里已修好，不用再动：**
 
 1. 工程路径含中文（`F:\网络巡查\`），AGP 默认会直接报错拦下 → `gradle.properties` 里已加 `android.overridePathCheck=true`
 2. AGP 会自动去下载 build-tools 34.0.0，国内网络下可能下到损坏的 zip → `app/build.gradle.kts` 里已显式 `buildToolsVersion = "35.0.0"`
+3. 中文路径下 **Gradle 传给 Test worker 的 classpath 全部失效**（测试类找不到自己的依赖，报 `ClassNotFoundException` / `NoClassDefFoundError`）→ `app/build.gradle.kts` 末尾的 `tasks.withType<Test>` 会把本工程的 classpath 条目复制到 `%TEMP%/wifiinspect-unit-test/cpN`（纯 ASCII）再替换
+4. **动过 `res/` 目录结构**（比如给 `mipmap-*` 改名）之后，debug 变体可能从 build cache 里捞回旧产物，报 `AAPT: error: resource mipmap/ic_launcher not found` → 删掉 `app/build/intermediates/merged_res/debug` 和 `packaged_res/debug`，带 `--no-build-cache` 重跑一次
 
 ### 方式 B：Android Studio
 
@@ -207,14 +221,14 @@ cd "/f/网络巡查/WifiRoomInspect"
 
 ## 四、装到手机上
 
-1. 把 `apk\班级巡检-1.8.2.apk` 用数据线 / 微信文件传输 / 网盘传到手机
+1. 把 `apk\班级巡检-1.8.3.apk` 用数据线 / 微信文件传输 / 网盘传到手机
 2. 手机上点开安装，系统会提示「未知来源应用」——允许一次即可
 3. 首次安装会被手机管家提示风险，选择「继续安装」（APK 用的是 Android 调试证书签名，非应用商店包，属正常现象）
 
 也可以命令行装（手机开 USB 调试，连电脑）：
 
 ```bash
-/c/android-toolchain/android-sdk/platform-tools/adb.exe install -r apk/班级巡检-1.8.2.apk
+/c/android-toolchain/android-sdk/platform-tools/adb.exe install -r apk/班级巡检-1.8.3.apk
 ```
 
 ---

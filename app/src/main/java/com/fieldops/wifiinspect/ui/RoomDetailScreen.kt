@@ -646,9 +646,9 @@ private fun NetworkCard(
             }
 
             // 记过目标，但没连上 / 名字读不到 —— 给一个主动连的入口。
-            // 条件里重复写 `expectedSsid != null` 是为了让 smart cast 生效
-            // （上一个分支已经排除了 null，但编译器不跨分支推断）
-            expectedSsid != null && !onTarget -> {
+            // 这里不用再判 `expectedSsid != null`：上一个分支已经排除了 null，
+            // 编译器跨分支就能推断出来（再写一遍反而报"条件恒为真"）
+            !onTarget -> {
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(

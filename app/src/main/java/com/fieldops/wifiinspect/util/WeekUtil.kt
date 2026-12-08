@@ -16,22 +16,17 @@ import java.util.Locale
  */
 object WeekUtil {
 
-    /** 手动指定周次；设为非空值即覆盖自动计算。 */
-    @Volatile
-    private var overrideWeek: String? = null
-
-    fun setWeekOverride(week: String?) {
-        overrideWeek = week?.trim()?.takeIf { it.isNotEmpty() }
-    }
-
-    fun hasOverride(): Boolean = overrideWeek != null
-
     private val ISO: WeekFields = WeekFields.ISO
     private val DATE: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd", Locale.US)
 
-    /** 当前周次，例如 2026-W50。界面上的显示单位。 */
-    fun currentWeekKey(date: LocalDate = LocalDate.now()): String =
-        overrideWeek ?: weekKeyOf(date)
+    /**
+     * 当前周次，例如 2026-W50。
+     *
+     * 这里不留"手动覆盖周次"的口子：1.7.0 起看历史周走 `selectWeek()`（只影响**看哪一周**，
+     * 不影响写入目标），以前那个 `overrideWeek` 全局变量既没人调，又会和
+     * `checkDateRollover` 的判据打架 —— 一个认覆盖值、一个认真实日期。
+     */
+    fun currentWeekKey(date: LocalDate = LocalDate.now()): String = weekKeyOf(date)
 
     /** 归档文件名用、落盘目录用的日期，例如 2026-12-01。 */
     fun currentDateKey(date: LocalDate = LocalDate.now()): String = date.format(DATE)

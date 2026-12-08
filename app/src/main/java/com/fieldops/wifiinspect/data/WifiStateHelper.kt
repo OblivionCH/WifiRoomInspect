@@ -9,6 +9,7 @@ import android.net.NetworkCapabilities
 import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.os.Build
+import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 
 /**
@@ -112,18 +113,26 @@ object WifiStateHelper {
     /**
      * 两条路取 SSID，谁先给结果用谁。
      *
-     * 路径一（ConnectivityManager 的网络能力对象）是 Android 12 起官方推荐的做法；
+     * 路径一（ConnectivityManager 的网络能力对象）是 Android 10 起的做法；
      * 路径二（WifiManager.getConnectionInfo）是老接口，在部分 ROM 上已经被限制成
      * 只返回 `<unknown ssid>`。两条都试，能读到的概率明显更高。
      */
     @Suppress("DEPRECATION")
     private fun readSsid(context: Context, caps: NetworkCapabilities?): String? {
-        val info = runCatching { caps?.transportInfo as? WifiInfo }.getOrNull()
-        normalize(info?.ssid)?.let { return it }
+        // getTransportInfo 是 API 29 才有的。以前这里直接调，靠外层 runCatching
+        // 兜住 NoSuchMethodError —— 不崩，但 lint 会按"调用了不存在的 API"报错，
+        // 而且真出问题时是静默降级到老接口，看不出原因。显式判版本更老实
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ssidFromCapabilities(caps)?.let { return it }
+        }
 
         val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
         return normalize(wm?.connectionInfo?.ssid)
     }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun ssidFromCapabilities(caps: NetworkCapabilities?): String? =
+        runCatching { normalize((caps?.transportInfo as? WifiInfo)?.ssid) }.getOrNull()
 
     /** 系统在没权限 / 定位关闭 / 没连上时统一返回 `<unknown ssid>`，当成读不到处理。 */
     private fun normalize(raw: String?): String? {

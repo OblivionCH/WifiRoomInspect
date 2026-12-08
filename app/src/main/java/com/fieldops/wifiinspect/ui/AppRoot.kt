@@ -10,10 +10,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.collectAsState
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.ui.platform.LocalContext
 import com.fieldops.wifiinspect.data.RoomInfo
@@ -24,8 +24,11 @@ import com.fieldops.wifiinspect.data.RoomInfo
  */
 @Composable
 fun AppRoot(vm: InspectionViewModel = viewModel()) {
-    val state by vm.state.collectAsState()
-    val liveSpeed by vm.liveSpeed.collectAsState()
+    // 用 collectAsStateWithLifecycle 而不是 collectAsState：退到后台就停止收集。
+    // 测速过程中按 home 键，liveSpeed 每 100ms 发一次值，不停收集会让被冻结的界面
+    // 一直排队重组
+    val state by vm.state.collectAsStateWithLifecycle()
+    val liveSpeed by vm.liveSpeed.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var selectedRoomId by rememberSaveable { mutableStateOf<String?>(null) }
 

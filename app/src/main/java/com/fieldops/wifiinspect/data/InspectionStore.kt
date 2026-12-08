@@ -62,20 +62,6 @@ class InspectionStore(private val context: Context) {
     fun legacyImageDir(week: String, id: String): File =
         File(File(legacyWeekDir(week), sanitize(id)), "images")
 
-    /**
-     * 磁盘上已有的所有**天**目录名。
-     *
-     * 以后做「日历标记」时用：扫一遍目录名就知道哪些天有数据，
-     * 不用把每个 manifest 都读出来。
-     */
-    fun existingPeriods(): List<String> {
-        if (!periodsRoot.isDirectory) return emptyList()
-        return periodsRoot.listFiles()
-            ?.filter { it.isDirectory }
-            ?.map { it.name }
-            ?: emptyList()
-    }
-
     /** 老结构里已有的周目录。只剩迁移在用。 */
     fun legacyWeeks(): List<String> {
         if (!legacyWeeksRoot.isDirectory) return emptyList()
@@ -296,15 +282,6 @@ class InspectionStore(private val context: Context) {
         val newManifest = manifest.withRoom(updated)
         saveManifest(newManifest)
         return newManifest
-    }
-
-    // ---------------------------------------------------------------- 统计
-
-    /** 某个周期目录的总大小（字节），导出前展示用。 */
-    fun periodSizeBytes(period: String): Long {
-        val dir = periodDir(period)
-        if (!dir.exists()) return 0L
-        return dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
     }
 
     // ---------------------------------------------------------------- 内部工具

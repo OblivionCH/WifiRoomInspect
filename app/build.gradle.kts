@@ -15,8 +15,8 @@ android {
         applicationId = "com.fieldops.wifiinspect"
         minSdk = 26          // Android 8.0+，覆盖绝大多数在用设备
         targetSdk = 35
-        versionCode = 25
-        versionName = "1.8.2"
+        versionCode = 26
+        versionName = "1.8.3"
     }
 
     buildTypes {
@@ -64,4 +64,37 @@ dependencies {
     implementation("androidx.compose.material3:material3")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
+
+    // 纯 JVM 单元测试：周算法、教学周、班序这些纯逻辑不该只能靠真机试
+    testImplementation("junit:junit:4.13.2")
+}
+
+/**
+ * 单元测试在**中文路径**下的绕行（本工程放在 `F://网络巡查//`）。
+ *
+ * 现象：`gradle test` 报 `ClassNotFoundException: ...WeekUtilTest` —— 类明明编译出来了
+ * （`build/tmp/kotlin-classes/debugUnitTest` 里就是），测试进程就是看不见；
+ * 把测试类单独复制到纯英文目录后，测试能跑起来，但接着报 `NoClassDefFoundError: WeekUtil`。
+ * 也就是说 Gradle 传给 Test worker 的 classpath 上，**凡是带中文的条目全部失效**。
+ * （同一个 JDK 手动 `java -cp "F://网络巡查//..."` 是正常的，问题出在传递方式上；
+ *  AGP 那边也是靠 `android.overridePathCheck=true` 硬开的。）
+ *
+ * 处理：执行前把 classpath 里属于本工程的条目全部复制到纯 ASCII 的临时目录，
+ * 用副本替换原条目。工程搬到纯英文路径后，这段只是多复制几 MB，不影响结果。
+ */
+tasks.withType<Test>().configureEach {
+    val stageRoot = File(System.getProperty("java.io.tmpdir") ?: "C:/", "wifiinspect-unit-test")
+    doFirst {
+        stageRoot.deleteRecursively()
+        stageRoot.mkdirs()
+        val projectPrefix = rootProject.projectDir.absolutePath
+        val staged = classpath.files.mapIndexedNotNull { index, file ->
+            if (!file.exists()) return@mapIndexedNotNull null
+            if (!file.absolutePath.startsWith(projectPrefix)) return@mapIndexedNotNull file
+            val target = File(stageRoot, "cp$index")
+            if (file.isDirectory) file.copyRecursively(target, overwrite = true) else file.copyTo(target, overwrite = true)
+            target
+        }
+        classpath = files(staged)
+    }
 }

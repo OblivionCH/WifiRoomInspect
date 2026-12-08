@@ -37,6 +37,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.LocalDate
+import java.util.Locale
 
 /** 整个 App 的 UI 状态。 */
 data class InspectionUiState(
@@ -638,21 +639,6 @@ class InspectionViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    /** 断开本 App 建立的那条连接，把网络交还给系统。 */
-    fun disconnectRoomWifi() {
-        val ssid = wifiConnector.connectedSsid()
-        wifiConnector.disconnect()
-        _state.update {
-            it.copy(
-                linkedSsid = null,
-                wifiConnecting = false,
-                wifiConnectingSsid = null,
-                message = if (ssid != null) "已断开「$ssid」" else "当前没有由本 App 建立的连接"
-            )
-        }
-        refreshWifi()
-    }
-
     // ---------------------------------------------------------------- 归档
 
     /** 从相册选一张第三方 App 的截图归档。每班只留一张，旧的会被替换。 */
@@ -774,7 +760,7 @@ class InspectionViewModel(application: Application) : AndroidViewModel(applicati
             }
             result.onSuccess { export ->
                 val mb = export.sizeBytes / 1024.0 / 1024.0
-                val text = "已导出到 ${export.displayPath}（" + String.format("%.1f", mb) + " MB）"
+                val text = "已导出到 ${export.displayPath}（" + String.format(Locale.US, "%.1f", mb) + " MB）"
                 // 带上 exported，UI 收到就直接拉起微信发送
                 _state.update { it.copy(busy = false, message = text, exported = export) }
             }.onFailure { error ->
@@ -790,18 +776,6 @@ class InspectionViewModel(application: Application) : AndroidViewModel(applicati
 
     fun clearMessage() {
         _state.update { it.copy(message = null) }
-    }
-
-    /**
-     * 手动指定**查看**哪一周，传 null 恢复自动。
-     *
-     * 注意：1.7.0 起这个只影响"看哪一周"，**不影响写入目标** —— 写入永远落到今天。
-     * 也就是说即使 override 了上周，"开始测试"依然记到今天。这符合
-     * "历史不允许补录"的约定；等 P3 做历史周只读态时，这个口子会接到日历上。
-     */
-    fun switchWeek(week: String?) {
-        WeekUtil.setWeekOverride(week)
-        reload()
     }
 
     /**

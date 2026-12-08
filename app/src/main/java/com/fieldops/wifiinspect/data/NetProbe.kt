@@ -166,6 +166,14 @@ object NetProbe {
     private const val CHUNK = 64 * 1024
 
     /**
+     * 判断"200 响应里是不是一个页面"时最多读这么多个字符。
+     *
+     * 认证页/广告页可能有几百 KB，读完它既不下结论也不影响判断，
+     * 只是把整个测试拖慢几秒 —— 现场会以为 App 卡住。
+     */
+    private const val BODY_SNIFF_CHARS = 8 * 1024
+
+    /**
      * 跑一次完整测试。
      *
      * @param network 指定要走的网络。用 `WifiNetworkSpecifier` 连上某个班的 WiFi 后，
@@ -325,9 +333,16 @@ object NetProbe {
         }
         try {
             val code = conn.responseCode
+            // 只读前 8KB 就够判断"这是不是一个页面"了。认证页有时会甩出几百 KB 的
+            // 登录页/广告页，全读一遍要好几秒，而结论跟只读开头完全一致
             val body = if (code == 200) {
-                runCatching { conn.inputStream.bufferedReader().use { it.readText() } }
-                    .getOrDefault("")
+                runCatching {
+                    val buf = CharArray(BODY_SNIFF_CHARS)
+                    conn.inputStream.reader().use { reader ->
+                        val n = reader.read(buf)
+                        if (n > 0) String(buf, 0, n) else ""
+                    }
+                }.getOrDefault("")
             } else {
                 ""
             }

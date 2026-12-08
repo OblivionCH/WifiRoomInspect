@@ -2,11 +2,10 @@ package com.fieldops.wifiinspect.ui
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import java.text.SimpleDateFormat
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
-import java.util.Date
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /** 1024 字节 -> 1.0 KB 这类展示用格式化。 */
@@ -16,8 +15,22 @@ fun formatSize(bytes: Long): String = when {
     else -> "$bytes B"
 }
 
+/**
+ * 时间格式器做成常量，不用 `SimpleDateFormat`。
+ *
+ * 原来每次调用都 new 一个 SimpleDateFormat：归档列表里每张图一次、
+ * 测速卡片每次重组一次。它内部要建 Calendar + 加载符号表，比格式化本身贵得多。
+ * `DateTimeFormatter` 是不可变的、线程安全的，建一次就够。
+ *
+ * 用 `Locale.US` 而不是 `Locale.getDefault()`：这两个 pattern 全是数字，
+ * 跟语言无关；绑死一个具体的 locale 才能安全地做成常量（绑定系统 locale 的话，
+ * 用户在系统设置里换语言后这个常量不会跟着变，lint 也会报 ConstantLocale）。
+ */
+private val TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.US)
+private val STAMP_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.US)
+
 fun formatTime(millis: Long): String =
-    if (millis <= 0L) "" else SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(millis))
+    if (millis <= 0L) "" else Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).format(TIME_FMT)
 
 /**
  * 测速时间戳，形如 2026-12-01 17:05。
@@ -26,7 +39,7 @@ fun formatTime(millis: Long): String =
  * 只有「17:05」说不清是哪天测的。
  */
 fun formatStamp(millis: Long): String =
-    if (millis <= 0L) "" else SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(millis))
+    if (millis <= 0L) "" else Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).format(STAMP_FMT)
 
 /**
  * 时间戳 → 本地日期。

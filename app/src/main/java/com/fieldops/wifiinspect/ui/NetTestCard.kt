@@ -92,15 +92,17 @@ fun NetTestCard(
      * 而不是只在主页顶上 —— 学校翻到那张图时才知道是第几周测的。
      */
     termAnchor: TermAnchor?,
-    /** 历史周只读：按钮整排不画，避免"点了没反应"。见 `InspectionUiState.isCurrentWeek`。 */
-    readOnly: Boolean = false,
     onStart: () -> Unit,
     onCancel: () -> Unit,
     onPickClass: () -> Unit,
     onCapture: (Bitmap) -> Unit,
     onCaptureFailed: () -> Unit,
     beforeCapture: suspend () -> Unit,
-    modifier: Modifier = Modifier
+    // modifier 必须是第一个带默认值的参数，否则 Compose 的 lint 会警告
+    // （调用点全都用命名参数，挪位置不影响可读性）
+    modifier: Modifier = Modifier,
+    /** 历史周只读：按钮整排不画，避免"点了没反应"。见 `InspectionUiState.isCurrentWeek`。 */
+    readOnly: Boolean = false
 ) {
     val scheme = MaterialTheme.colorScheme
     val net = record?.net
