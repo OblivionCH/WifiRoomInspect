@@ -262,7 +262,12 @@ fun RoomDetailScreen(
             item("header") {
                 DetailHeader(
                     room = room,
-                    dateKey = state.dateKey,
+                    // 历史周不能显示"今天"的日期 —— 那是写入目标，不是这一行的数据
+                    dateLabel = if (state.isCurrentWeek) {
+                        "日期 ${state.dateKey}"
+                    } else {
+                        "只读 · ${state.weekStart} ~ ${state.weekEnd}"
+                    },
                     record = record,
                     onBack = onBack,
                     onPickClass = onPickClass
@@ -296,6 +301,7 @@ fun RoomDetailScreen(
                     stage = state.netStage,
                     liveSpeed = liveSpeed,
                     ssid = state.wifi.ssid,
+                    readOnly = !state.isCurrentWeek,
                     onStart = onRunNetTest,
                     onCancel = onCancelNetTest,
                     onPickClass = onPickClass,
@@ -320,6 +326,7 @@ fun RoomDetailScreen(
                 ArchivedCard(
                     record = record,
                     busy = state.busy,
+                    readOnly = !state.isCurrentWeek,
                     imageFileOf = imageFileOf,
                     onUpload = {
                         picker.launch(
@@ -387,7 +394,7 @@ fun RoomDetailScreen(
 @Composable
 private fun DetailHeader(
     room: RoomInfo,
-    dateKey: String,
+    dateLabel: String,
     record: RoomRecord?,
     onBack: () -> Unit,
     onPickClass: () -> Unit
@@ -446,7 +453,7 @@ private fun DetailHeader(
                     style = MaterialTheme.typography.titleMedium
                 )
                 Text(
-                    text = "日期 $dateKey",
+                    text = dateLabel,
                     color = scheme.onPrimary.copy(alpha = 0.75f),
                     style = MaterialTheme.typography.labelSmall
                 )
@@ -783,6 +790,7 @@ private fun LinkAction(text: String, onClick: () -> Unit, compact: Boolean = fal
 private fun ArchivedCard(
     record: RoomRecord?,
     busy: Boolean,
+    readOnly: Boolean = false,
     imageFileOf: (String) -> File,
     onUpload: () -> Unit,
     onPreview: (File) -> Unit,
@@ -800,21 +808,25 @@ private fun ArchivedCard(
                     style = MaterialTheme.typography.labelSmall,
                     color = if (shots.isEmpty()) scheme.onSurfaceVariant else scheme.primary
                 )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = if (busy) "处理中…" else "上传",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = if (busy) scheme.onSurfaceVariant else scheme.primary,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(
-                            if (busy) scheme.surfaceVariant.copy(alpha = 0.4f)
-                            else scheme.primary.copy(alpha = 0.10f)
-                        )
-                        .clickable(enabled = !busy) { onUpload() }
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                )
+                // 只读时「上传」整个不画。灰掉的按钮仍然是"能点但点了没用"，
+                // 现场只会以为是卡了
+                if (!readOnly) {
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (busy) "处理中…" else "上传",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (busy) scheme.onSurfaceVariant else scheme.primary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(
+                                if (busy) scheme.surfaceVariant.copy(alpha = 0.4f)
+                                else scheme.primary.copy(alpha = 0.10f)
+                            )
+                            .clickable(enabled = !busy) { onUpload() }
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
             }
         }
     ) {
@@ -832,7 +844,11 @@ private fun ArchivedCard(
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    text = "点右上角「上传」归档一张",
+                    text = if (readOnly) {
+                        "这一周没有给这个班归档截图"
+                    } else {
+                        "点右上角「上传」归档一张"
+                    },
                     fontSize = 11.sp,
                     color = scheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
@@ -874,20 +890,22 @@ private fun ArchivedCard(
                             .clickable { onPreview(imageFileOf(shot.fileName)) }
                             .padding(horizontal = 10.dp, vertical = 10.dp)
                     )
-                    Text(
-                        text = "删除",
-                        fontSize = 13.sp,
-                        color = scheme.error,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(enabled = !busy) { onDelete(shot) }
-                            .padding(horizontal = 10.dp, vertical = 10.dp)
-                    )
+                    if (!readOnly) {
+                        Text(
+                            text = "删除",
+                            fontSize = 13.sp,
+                            color = scheme.error,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(enabled = !busy) { onDelete(shot) }
+                                .padding(horizontal = 10.dp, vertical = 10.dp)
+                        )
+                    }
                 }
             }
             Spacer(Modifier.height(2.dp))
             Text(
-                text = "每班一张，重新归档会替换",
+                text = if (readOnly) "历史记录 · 只能预览" else "每班一张，重新归档会替换",
                 fontSize = 11.sp,
                 color = scheme.onSurfaceVariant
             )

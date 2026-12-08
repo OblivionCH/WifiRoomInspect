@@ -67,6 +67,8 @@ fun AppRoot(vm: InspectionViewModel = viewModel()) {
     val selectedRoom: RoomInfo? = state.classes.firstOrNull { it.id == selectedRoomId }
 
     if (selectedRoom == null) {
+        var showCalendar by rememberSaveable { mutableStateOf(false) }
+
         RoomListScreen(
             state = state,
             snackbarHostState = snackbarHostState,
@@ -74,8 +76,28 @@ fun AppRoot(vm: InspectionViewModel = viewModel()) {
             onExport = vm::exportWeek,
             onRetry = vm::reload,
             onAddClass = vm::addClass,
-            onRemoveClass = vm::removeClass
+            onRemoveClass = vm::removeClass,
+            onOpenCalendar = {
+                vm.refreshDaysWithData()
+                showCalendar = true
+            },
+            onBackToCurrentWeek = vm::backToCurrentWeek
         )
+
+        if (showCalendar) {
+            CalendarSheet(
+                state = state,
+                onPickWeek = { week ->
+                    showCalendar = false
+                    vm.selectWeek(week)
+                },
+                onBackToCurrent = {
+                    showCalendar = false
+                    vm.backToCurrentWeek()
+                },
+                onDismiss = { showCalendar = false }
+            )
+        }
     } else {
         // 进入详情时以磁盘为准校正一次，防止清单和文件不同步
         LaunchedEffect(selectedRoom.id, state.week) { vm.refreshRoom(selectedRoom) }

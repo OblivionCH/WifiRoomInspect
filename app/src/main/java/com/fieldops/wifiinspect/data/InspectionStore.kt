@@ -85,6 +85,22 @@ class InspectionStore(private val context: Context) {
             ?: emptyList()
     }
 
+    /**
+     * 真正有数据的那些天 —— 判据是目录里有 `manifest.json`。
+     *
+     * 给日历画标记用。只看文件在不在，**不读内容**：48 个班 × N 天，
+     * 每个 manifest 都解析一遍会在打开日历时卡一下。写了 manifest 就说明
+     * 那天动过，空目录（迁移残留之类）不算。
+     */
+    fun daysWithManifest(): Set<String> {
+        if (!periodsRoot.isDirectory) return emptySet()
+        return periodsRoot.listFiles()
+            ?.filter { it.isDirectory && File(it, FILE_MANIFEST).isFile }
+            ?.map { it.name }
+            ?.toSet()
+            ?: emptySet()
+    }
+
     // ---------------------------------------------------------------- manifest
 
     @Synchronized

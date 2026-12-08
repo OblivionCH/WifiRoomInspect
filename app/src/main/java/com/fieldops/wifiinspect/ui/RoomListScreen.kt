@@ -83,7 +83,9 @@ fun RoomListScreen(
     onExport: () -> Unit,
     onRetry: () -> Unit,
     onAddClass: (String, String) -> Unit,
-    onRemoveClass: (RoomInfo) -> Unit
+    onRemoveClass: (RoomInfo) -> Unit,
+    onOpenCalendar: () -> Unit,
+    onBackToCurrentWeek: () -> Unit
 ) {
     val context = LocalContext.current
 
@@ -121,7 +123,9 @@ fun RoomListScreen(
                 state = state,
                 manageMode = manageMode,
                 onToggleManage = { manageMode = !manageMode },
-                onExport = handleExport
+                onExport = handleExport,
+                onOpenCalendar = onOpenCalendar,
+                onBackToCurrentWeek = onBackToCurrentWeek
             )
 
             when {
@@ -220,7 +224,9 @@ private fun ListHeader(
     state: InspectionUiState,
     manageMode: Boolean,
     onToggleManage: () -> Unit,
-    onExport: () -> Unit
+    onExport: () -> Unit,
+    onOpenCalendar: () -> Unit,
+    onBackToCurrentWeek: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
     val done = state.doneCount
@@ -240,12 +246,35 @@ private fun ListHeader(
                     fontSize = 24.sp,
                     fontWeight = FontWeight.Bold
                 )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = "日期 ${state.dateKey}",
-                    color = scheme.onPrimary.copy(alpha = 0.85f),
-                    style = MaterialTheme.typography.labelSmall
-                )
+                Spacer(Modifier.height(4.dp))
+                // 日期本身是入口。做成带底色的胶囊而不是一行灰字：灰字没人会想到能点，
+                // 而周次切换是这个页面唯一的"翻看历史"入口
+                Row(
+                    Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(scheme.onPrimary.copy(alpha = 0.16f))
+                        .clickable(onClick = onOpenCalendar)
+                        .padding(horizontal = 9.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        // 周次（2026-W48）只做落盘目录名，界面上一律显示日期区间
+                        text = when {
+                            state.dateKey.isEmpty() -> "日期 —"
+                            state.isCurrentWeek -> "日期 ${state.dateKey}"
+                            else -> "${state.weekStart} ~ ${state.weekEnd}"
+                        },
+                        color = scheme.onPrimary,
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "▾",
+                        color = scheme.onPrimary.copy(alpha = 0.9f),
+                        fontSize = 9.sp,
+                        lineHeight = 9.sp
+                    )
+                }
             }
             TextButton(
                 onClick = onToggleManage,
@@ -268,6 +297,43 @@ private fun ListHeader(
                 Text(if (state.busy) "处理中…" else "导出 ZIP", fontSize = 13.sp)
             }
         }
+
+        // 历史周横幅。整条都能点 —— 只读态下最容易迷路的是"我怎么回去"，
+        // 所以把"回到本周"做成整条，而不是角落一个小字。
+        // week 为空是冷启动那一下（还没有任何一周被载入），别让它闪一条空横幅
+        if (state.week.isNotEmpty() && !state.isCurrentWeek) {
+            Spacer(Modifier.height(10.dp))
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(scheme.onPrimary.copy(alpha = 0.16f))
+                    .clickable(onClick = onBackToCurrentWeek)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "←",
+                    color = scheme.onPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "回到本周",
+                    color = scheme.onPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Spacer(Modifier.weight(1f))
+                Text(
+                    text = "正在看 ${state.weekStart} ~ ${state.weekEnd} · 只读",
+                    color = scheme.onPrimary.copy(alpha = 0.8f),
+                    fontSize = 11.sp
+                )
+            }
+        }
+
         Spacer(Modifier.height(12.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             ProgressBar(

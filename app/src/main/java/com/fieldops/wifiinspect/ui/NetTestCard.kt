@@ -83,6 +83,8 @@ fun NetTestCard(
     stage: ProbeStage?,
     liveSpeed: Double,
     ssid: String?,
+    /** 历史周只读：按钮整排不画，避免"点了没反应"。见 `InspectionUiState.isCurrentWeek`。 */
+    readOnly: Boolean = false,
     onStart: () -> Unit,
     onCancel: () -> Unit,
     onPickClass: () -> Unit,
@@ -289,8 +291,18 @@ fun NetTestCard(
 
         Spacer(Modifier.height(10.dp))
 
-        // 按钮：不在截图范围里（裁剪下边界停在上面结论那一行）
-        when {
+        // 按钮：不在截图范围里（裁剪下边界停在上面结论那一行）。
+        // 历史周整排不画：测出来的不是当时的网络，截图归档也没意义，
+        // 留着按钮只会让人点一下、等到 Snackbar 才被告知"只读"
+        if (readOnly) {
+            Text(
+                text = "历史记录 · 不能再测或归档",
+                fontSize = 12.sp,
+                color = scheme.onSurfaceVariant.copy(alpha = 0.75f),
+                modifier = Modifier.fillMaxWidth(),
+                textAlign = TextAlign.Center
+            )
+        } else when {
             // 测速最坏要 20 秒（延时 4.5 + 204 三次 + 下载 10），现场等不了，得能中断
             running -> OutlinedButton(
                 onClick = onCancel,

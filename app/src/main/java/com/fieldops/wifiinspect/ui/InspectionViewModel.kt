@@ -38,9 +38,17 @@ import java.time.LocalDate
 /** 整个 App 的 UI 状态。 */
 data class InspectionUiState(
     val loading: Boolean = true,
+    /** 正在查看的周（`2026-W50`）。默认本周，可以通过日历切到历史周。 */
     val week: String = "",
+    /** 今天所属的周。用来判断 [week] 是不是"本周" —— 是才能写。 */
+    val todayWeek: String = "",
     /** 今天的天 key（`2026-12-08`）。**所有写入都落到这一天**，见 [PeriodAggregator] 的说明。 */
     val today: String = "",
+    /** 这一周的起止日期，`12-01` 这种短格式，给只读横幅用。 */
+    val weekStart: String = "",
+    val weekEnd: String = "",
+    /** 有数据的天（`2026-12-01`），日历画标记用。 */
+    val daysWithData: Set<String> = emptySet(),
     /** 界面上一律显示这个日期（2026-12-01），周次只作为落盘的目录名，不露面。 */
     val dateKey: String = "",
     val classes: List<RoomInfo> = emptyList(),
@@ -88,6 +96,14 @@ data class InspectionUiState(
 ) {
     val totalCount: Int get() = classes.size
     val doneCount: Int get() = classes.count { manifest.rooms[it.id]?.done == true }
+
+    /**
+     * 正在看的是不是本周。
+     *
+     * 只有本周可写 —— 历史周是投影出来的只读快照。这是产品决定，不是技术限制：
+     * 补录的测速数据不是当时的真实测量，留在报告里等于假证据。
+     */
+    val isCurrentWeek: Boolean get() = week.isNotEmpty() && week == todayWeek
 
     /** 年级顺序，用于分组展示。 */
     val grades: List<String> get() = classes.map { it.grade }.distinct()
@@ -149,16 +165,22 @@ class InspectionViewModel(application: Application) : AndroidViewModel(applicati
                     val wifi = WifiStateHelper.read(getApplication())
                     // 首次会顺手把老数据里散在各周 manifest 的 expectedSsid 搬过来
                     val ssidMap = roomMeta.loadWithMigration(store)
-                    Loaded(classes, school, snapshot, wifi, ssidMap)
+                    val daysWithData = store.daysWithManifest()
+                    Loaded(classes, school, snapshot, wifi, ssidMap, daysWithData)
                 }
             }
-            result.onSuccess { (classes, school, snapshot, wifi, ssidMap) ->
+            result.onSuccess { (classes, school, snapshot, wifi, ssidMap, daysWithData) ->
+                val days = WeekUtil.daysOfWeek(week)
                 _state.update {
                     it.copy(
                         loading = false,
                         week = week,
+                        todayWeek = WeekUtil.weekKeyOf(now),
                         today = today,
                         dateKey = today,
+                        weekStart = days.firstOrNull()?.takeLast(5).orEmpty(),
+                        weekEnd = days.lastOrNull()?.takeLast(5).orEmpty(),
+                        daysWithData = daysWithData,
                         classes = classes,
                         school = school,
                         manifest = snapshot.manifest,
@@ -176,6 +198,58 @@ class InspectionViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    // ---------------------------------------------------------------- 周期切换
+
+    /**
+     * 切到某一周查看。传本周等于回到可写状态，传历史周就是只读。
+     *
+     * 这里不碰 [today] —— 写入目标永远是今天，跟"在看哪一周"无关。
+     * 历史周根本不让写（[requireWritable]），所以也不会出现"看到上周、写到上周"。
+     */
+    fun selectWeek(week: String) {
+        val current = _state.value
+        if (week == current.week) return
+        viewModelScope.launch {
+            _state.update { it.copy(loading = true) }
+            val snapshot = withContext(Dispatchers.IO) {
+                runCatching { PeriodAggregator.aggregate(store, week) }.getOrNull()
+            }
+            val days = WeekUtil.daysOfWeek(week)
+            _state.update {
+                if (snapshot == null) {
+                    it.copy(loading = false, message = "读取 $week 失败")
+                } else {
+                    it.copy(
+                        loading = false,
+                        week = week,
+                        weekStart = days.firstOrNull()?.takeLast(5).orEmpty(),
+                        weekEnd = days.lastOrNull()?.takeLast(5).orEmpty(),
+                        manifest = snapshot.manifest,
+                        dayOfRoom = snapshot.dayOfRoom
+                    )
+                }
+            }
+        }
+    }
+
+    /** 从历史周回到本周。 */
+    fun backToCurrentWeek() {
+        selectWeek(_state.value.todayWeek)
+    }
+
+    /**
+     * 写操作闸口。
+     *
+     * UI 上历史周已经把按钮藏了，这里是第二道 —— 深链、旋转屏幕时状态恢复、
+     * 手势误触都可能绕过 UI。更重要的是**语义正确**：补录的测速结果不是当时的
+     * 真实测量，写进历史报告等于假证据，这不是"技术上做不到"而是"不应该做"。
+     */
+    private fun requireWritable(): Boolean {
+        if (_state.value.isCurrentWeek) return true
+        _state.update { it.copy(message = "历史周是只读的，回到本周才能操作") }
+        return false
+    }
+
     /**
      * 写某个班的「今天」，然后把本周重新聚合一遍。
      *
@@ -188,7 +262,10 @@ class InspectionViewModel(application: Application) : AndroidViewModel(applicati
             // 不在这里 catch：让异常带着原始 message 抛到调用方，
             // 否则「归档失败」只剩三个字，看不出是磁盘满、图片为空还是权限问题
             block()
-            PeriodAggregator.aggregate(store, week)
+            // 聚合**用户此刻正在看的那一周**，不是入口参数 [week]。
+            // 归档/测速要跑几秒，这几秒里他完全可能翻到历史周去了 ——
+            // 那时把本周的数据画在历史周的标题下面，是比"数据丢了"更难发现的错
+            PeriodAggregator.aggregate(store, _state.value.week.ifEmpty { week })
         }
 
     // ---------------------------------------------------------------- 班级管理
@@ -233,17 +310,40 @@ class InspectionViewModel(application: Application) : AndroidViewModel(applicati
 
     /** 进入班级详情时以磁盘为准校正一次截图列表。 */
     fun refreshRoom(room: RoomInfo) {
-        val week = _state.value.week
-        val today = _state.value.today
+        val current = _state.value
+        val week = current.week
+        val today = current.today
         if (week.isEmpty()) return
         viewModelScope.launch {
             // 校正失败不该打断用户，静默保持现状即可（下次进来还会再试）
             val snapshot = runCatching {
-                writeThenAggregate(week) { store.reconcileRoom(today, room.id, room.grade) }
+                // 看历史周时只读：reconcileRoom 的写入目标是**今天**，
+                // 跟正在看的这一周无关，纯粹是白写一次盘
+                if (current.isCurrentWeek) {
+                    writeThenAggregate(week) { store.reconcileRoom(today, room.id, room.grade) }
+                } else {
+                    withContext(Dispatchers.IO) { PeriodAggregator.aggregate(store, week) }
+                }
             }.getOrNull() ?: return@launch
             _state.update {
                 it.copy(manifest = snapshot.manifest, dayOfRoom = snapshot.dayOfRoom)
             }
+        }
+    }
+
+    /**
+     * 刷新「哪天有数据」的标记。
+     *
+     * 打开日历前调一次就够：归档完不重新统计，今天那一格就没有小圆点，
+     * 看起来像"今天什么都没做"。做成一次 IO 读（目录 listFiles），
+     * 比每次写操作都多查一遍便宜。
+     */
+    fun refreshDaysWithData() {
+        viewModelScope.launch {
+            val days = withContext(Dispatchers.IO) {
+                runCatching { store.daysWithManifest() }.getOrDefault(emptySet())
+            }
+            _state.update { it.copy(daysWithData = days) }
         }
     }
 
@@ -257,8 +357,12 @@ class InspectionViewModel(application: Application) : AndroidViewModel(applicati
      */
     fun checkDateRollover() {
         if (_state.value.loading || _state.value.netRunning) return
-        if (WeekUtil.currentWeekKey() != _state.value.week ||
-            WeekUtil.currentDateKey() != _state.value.today
+        // 拿"时钟现在处于哪个周/哪一天"和 state 里记着的比，
+        // **不要拿 state.week 比** —— 那是我正在翻看的历史周，不是"今天在哪一周"。
+        // 否则每按一次 home 键回来都会被踢回本周，历史周根本看不完
+        val now = LocalDate.now()
+        if (WeekUtil.weekKeyOf(now) != _state.value.todayWeek ||
+            WeekUtil.currentDateKey(now) != _state.value.today
         ) {
             reload()
         }
@@ -274,6 +378,7 @@ class InspectionViewModel(application: Application) : AndroidViewModel(applicati
      */
     fun runNetTest(room: RoomInfo) {
         if (_state.value.netRunning) return
+        if (!requireWritable()) return
         val week = _state.value.week
         val today = _state.value.today
         if (week.isEmpty()) return
@@ -319,7 +424,8 @@ class InspectionViewModel(application: Application) : AndroidViewModel(applicati
                     } else {
                         null
                     }
-                    // 结论写到**今天**，读回来的是本周聚合
+                    // 结论写到**今天**，读回来的是"他正在看的那一周"的聚合
+                    // —— 测速跑了十几秒，中途切到历史周也不能串数据
                     val snap = runCatching {
                         store.updateRoom(today, room.id, room.grade) { rec ->
                             rec.copy(
@@ -327,7 +433,7 @@ class InspectionViewModel(application: Application) : AndroidViewModel(applicati
                                 status = if (r.normal) RoomStatus.NORMAL.name else RoomStatus.ABNORMAL.name
                             )
                         }
-                        PeriodAggregator.aggregate(store, week)
+                        PeriodAggregator.aggregate(store, _state.value.week.ifEmpty { week })
                     }.getOrNull()
                     map to snap
                 }
@@ -479,6 +585,7 @@ class InspectionViewModel(application: Application) : AndroidViewModel(applicati
 
     /** 从相册选一张第三方 App 的截图归档。每班只留一张，旧的会被替换。 */
     fun archiveFromPicker(room: RoomInfo, uri: Uri) {
+        if (!requireWritable()) return
         val week = _state.value.week
         val today = _state.value.today
         if (week.isEmpty()) return
@@ -509,6 +616,7 @@ class InspectionViewModel(application: Application) : AndroidViewModel(applicati
 
     /** 把测速卡片渲染出的 Bitmap 直接归档，不经过相册。 */
     fun archiveNetBitmap(room: RoomInfo, bitmap: Bitmap) {
+        if (!requireWritable()) return
         val week = _state.value.week
         val today = _state.value.today
         if (week.isEmpty()) return
@@ -542,6 +650,7 @@ class InspectionViewModel(application: Application) : AndroidViewModel(applicati
      * 「撤销完成」，这是 1.4.2 把完成状态交给截图管理的直接好处。
      */
     fun deleteShot(room: RoomInfo, shot: ShotRecord) {
+        if (!requireWritable()) return
         val week = _state.value.week
         // 截图可能存在本周任何一天（周一测的、周三删的），得按聚合结果找它那天
         val day = _state.value.dayOfRoom[room.id] ?: _state.value.today
@@ -650,5 +759,6 @@ private data class Loaded(
     val school: String,
     val snapshot: PeriodSnapshot,
     val wifi: WifiState,
-    val ssidMap: Map<String, String>
+    val ssidMap: Map<String, String>,
+    val daysWithData: Set<String>
 )

@@ -87,8 +87,15 @@ object ZipExporter {
         }
 
         // 文件名就用导出当天的日期，和截图命名保持同一套习惯（2026-12-01.png），
-        // 下载目录里天然按时间排好，发到微信里也一眼看出是哪天导的
-        val fileName = "${WeekUtil.currentDateKey()}.zip"
+        // 下载目录里天然按时间排好，发到微信里也一眼看出是哪天导的。
+        // 导历史周时改成那一周的日期区间 —— 否则周四补导上周的数据，
+        // 文件名写着周四，收到的人会以为是周四那一轮的
+        val fileName = if (snapshot.weekKey == WeekUtil.currentWeekKey()) {
+            "${WeekUtil.currentDateKey()}.zip"
+        } else {
+            val days = WeekUtil.daysOfWeek(snapshot.weekKey)
+            "${days.first()}至${days.last()}.zip"
+        }
         val tmp = File(context.cacheDir, "export_$fileName")
         // 清单也过滤：否则已经删掉的班级还挂在 manifest.json 的 rooms 里
         val filtered = WeekManifest(
