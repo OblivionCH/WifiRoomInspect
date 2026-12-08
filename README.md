@@ -76,18 +76,25 @@
 **权限分两件事**：读 SSID 要 `ACCESS_FINE_LOCATION`（系统把 SSID 当位置信息，且定位总开关要开）；连 WiFi 在 Android 13+ 要 `NEARBY_WIFI_DEVICES`（"附近的设备"）。两个都得有，缺任何一个都会失败，但报错完全不同，所以提示文案分开写。
 
 ### 存储与导出
+
 ```
 /data/data/com.fieldops.wifiinspect/files/
 ├── classes.json                             ← 年级/班级清单（可增删，首次由 assets 生成）
-└── inspection/weeks/
-    └── 2026-W49/
-        ├── manifest.json                    ← 本周清单（唯一数据源）
-        ├── G1-01/                           ← 高一1班
-        │   └── images/
-        │       └── 2026-12-01_G1-01.png
-        └── G2-03/                           ← 高二3班
-            └── images/...
+└── inspection/
+    ├── periods/                             ← 1.7.0 起：一个「天」一个目录
+    │   ├── 2026-12-01/
+    │   │   ├── manifest.json                ← 那天每个班的状态（唯一数据源）
+    │   │   └── G1-01/images/2026-12-01_G1-01.png
+    │   └── 2026-12-08/
+    │       └── manifest.json
+    ├── weeks/2026-W49/                      ← 1.7.0 之前的老结构，只读，等确认后手动删
+    ├── room-meta.json                       ← 班级级：每个班该连哪个 WiFi
+    └── migration.json                       ← 迁移标记
 ```
+
+**为什么按天存**：测速结果是某一天产生的，图片文件名也带日期。按周存的话，"周三补测了两个班"和"周一测的"混在一个文件里，还原不出哪天做了什么。
+
+**但界面上的单位是「周」**：一周跑一轮 48 个班，进度得是 43/48 而不是"今天测了几个"。所以 `PeriodAggregator` 每次把本周 7 个天目录合成一个只读视图 —— **只有「天」可写，周是投影**。聚合规则是"每个班取 `testedAt` 最新那条，截图跟着那条走"（不单独取最新图，否则会出现结论是周一的、图是周三的）。
 导出 zip 结构（平铺，落到 `Download/WiFiInspect/`）：
 ```
 2026-12-01.zip
@@ -123,13 +130,14 @@
 
 ## 三、怎么编译出 APK
 
-- **已经编译好了**：`apk\班级巡检-1.6.4.apk`（6.3 MB，可直接装手机）。
+- **已经编译好了**：`apk\班级巡检-1.6.5.apk`（6.3 MB，可直接装手机）。
 > 改完 `classes.json` 或代码后，双击项目根目录的 `rebuild-apk.bat` 就会重新编译，产物在 `apk\app-release.apk`。
 
 **版本记录**
 
 | 版本 | 变更 |
 |---|---|
+| 1.6.5 | **落盘粒度从「周」改成「天」**（周期化的存储部分，界面上看不出变化）：`weeks/2026-W49/` → `periods/2026-12-08/`。新增 `PeriodAggregator`（本周 7 个天目录 → 只读聚合视图，每班取 `testedAt` 最新那条、截图跟着记录走）和 `PeriodMigrator`（按 `testedAt` 把老周目录拆到各天，**copy 不 move**，老目录一个字节不动）。写入永远落到「今天」，读取一律走聚合 —— 这样"周一测的班周二打开还在"。顺带把 ISO 周算法收进 `WeekUtil` 一份，`PeriodAggregator` / `PeriodMigrator` 都调它，避免两套实现漂移 |
 | 1.6.4 | **「打开测试 App」按钮删掉**：一行 13sp 的名字直接可点（改完是正文色 + Medium，行尾一个 ↗ 暗示"跳到外部 App"），未选时整行显示主色的「＋ 选择测试 App」。原来一个 38dp 全宽按钮 + 一行说明，一个低频动作占两行高度；现在压成一行，卡片短了 48dp |
 | 1.6.3 | **WiFi 一键连接从弹层搬进卡片**：1.6.2 要先点「切换 WiFi」弹半屏才能连，多一次点击。现在「网络连接」卡片自己就是入口 —— 连对了什么都不显示，连错了就地给红字 + 「连接本班 WiFi」，中招就点一下，不用再进二级层。系统 WiFi 面板退成状态行右侧一个「系统列表」小链接，只在没记录过 SSID 或一键连接失败时用。**「切换 WiFi」按钮删掉**。同时把 `expectedSsid` 从周期记录提到班级级（`files/inspection/room-meta.json`）—— 它是班级属性，不属于某一周，为下一步按天落盘做准备 |
 | 1.6.2 | **自建 WiFi 选择层 + 一键连本班**：系统面板（`Settings.Panel.ACTION_WIFI`）改不了标题和密度，48 个班的 SSID 混在整栋楼的热点里只能肉眼找，所以自己做了一个 `ModalBottomSheet` —— 最上面直接是本班目标 SSID + 一个「连接」按钮，没记录过的班给「把当前 X 记为本班」，底部留系统列表兜底。连接走 `WifiNetworkSpecifier`（API 29 起 `addNetwork` 对普通 App 关闭，这是唯一可行的路），系统会弹一次确认框；这条连接属于 App，退出或换班自动断开，不污染用户的 WiFi 列表。**`NetProbe` 全量改造为绑定 `Network`** —— specifier 连接不会自动成为默认路由，不绑定就会测成上一个班的网（数字正常但错的）。补 `NEARBY_WIFI_DEVICES` 权限（13+ 连 WiFi 要它，和读 SSID 的定位权限是两件事） |
@@ -191,14 +199,14 @@ cd "/f/网络巡查/WifiRoomInspect"
 
 ## 四、装到手机上
 
-1. 把 `apk\班级巡检-1.6.4.apk` 用数据线 / 微信文件传输 / 网盘传到手机
+1. 把 `apk\班级巡检-1.6.5.apk` 用数据线 / 微信文件传输 / 网盘传到手机
 2. 手机上点开安装，系统会提示「未知来源应用」——允许一次即可
 3. 首次安装会被手机管家提示风险，选择「继续安装」（APK 用的是 Android 调试证书签名，非应用商店包，属正常现象）
 
 也可以命令行装（手机开 USB 调试，连电脑）：
 
 ```bash
-/c/android-toolchain/android-sdk/platform-tools/adb.exe install -r apk/班级巡检-1.6.4.apk
+/c/android-toolchain/android-sdk/platform-tools/adb.exe install -r apk/班级巡检-1.6.5.apk
 ```
 
 ---
@@ -259,6 +267,9 @@ app/src/main/java/com/fieldops/wifiinspect/
 │   ├── Models.kt                RoomInfo / RoomStatus / ShotRecord / NetSnapshot / RoomRecord / WeekManifest
 │   ├── ClassRepository.kt       ★ 年级/班级清单：首次由 assets 生成，之后读写 files/classes.json，负责增删
 │   ├── InspectionStore.kt       ★ 文件 IO 核心：复制图片、重命名、manifest 读写、磁盘对账
+│   ├── PeriodAggregator.kt      ★ 周聚合：本周 7 个天 manifest → 只读视图（+ 每个班来自哪天）
+│   ├── PeriodMigrator.kt        ★ 老数据迁移：weeks/ 按 testedAt 拆到 periods/，copy 不 move
+│   ├── RoomMetaStore.kt         班级级元数据（每个班该连哪个 WiFi）
 │   ├── ZipExporter.kt           ★ zip 打包 + 写下载目录（MediaStore / 传统路径双分支）
 │   ├── NetProbe.kt              ★ 网络探测：TCP 延时 → 204 连通 → Range 下载（全部可绑定到指定 Network）
 │   ├── WifiConnector.kt         ★ WiFi 连接：WifiNetworkSpecifier + requestNetwork，连到指定 SSID

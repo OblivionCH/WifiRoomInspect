@@ -12,15 +12,26 @@ import java.util.Locale
  * 巡检数据的本地存储。
  *
  * 目录结构（全部在 App 私有目录下，卸载即清理，不会污染相册）：
- *   files/inspection/weeks/{周次}/manifest.json
- *   files/inspection/weeks/{周次}/{班级ID}/images/{日期}_{班级ID}.png
+ * ```
+ * files/inspection/
+ *   periods/2026-12-08/                    ← 一个「天」一个目录
+ *       manifest.json
+ *       G1-01/images/2026-12-08_G1-01.png
+ *   weeks/2026-W49/                        ← 1.7.0 之前的老结构，只读、只给迁移用
+ *   room-meta.json                         ← 班级级元数据（每个班该连哪个 WiFi）
+ *   migration.json                         ← 迁移标记
+ * ```
  *
- * 命名规则：一个班一周只留一张图，文件名是「归档日期 + 班级ID」，
+ * 为什么 1.7.0 从「周」改成「天」：测速结果是**某一天产生的**，图片文件名也带日期。
+ * 按周存的话，"周三补测了两个班"和"周一测的"混在一个文件里，没法还原哪天做了什么。
+ * 代价是多一层聚合 —— 见 [PeriodAggregator]：**只有「天」可写，周是投影**。
+ *
+ * 命名规则：一个班一天只留一张图，文件名是「归档日期 + 班级ID」，
  * 例如 2026-12-01_G1-01.png。日期在前，同一批导出后在文件管理器里
  * 天然按时间排好；班级 ID 是纯 ASCII，解压后不会乱码。
  *
  * 设计要点：
- * - manifest.json 是本周状态的唯一数据源；图片文件名里的信息可以被反向解析出来，
+ * - manifest.json 是那一天状态的唯一数据源；图片文件名里的信息可以被反向解析出来，
  *   因此 [reconcileRoom] 能在两者不一致时（比如复制中断）自愈。
  * - 所有方法都是同步阻塞的，调用方必须放到 IO 线程（ViewModel 里已用 Dispatchers.IO 包裹）。
  * - 写方法是 `@Synchronized` 的：`updateRoom` 是「读-改-写」，归档、删图、测速结束
@@ -29,39 +40,69 @@ import java.util.Locale
 class InspectionStore(private val context: Context) {
 
     private val rootDir: File get() = File(context.filesDir, ROOT_DIR_NAME)
+    private val periodsRoot: File get() = File(rootDir, PERIODS_DIR_NAME)
+    private val legacyWeeksRoot: File get() = File(rootDir, LEGACY_WEEKS_DIR_NAME)
 
-    fun weekDir(week: String): File = File(File(rootDir, "weeks"), week)
+    /** 一个周期（天）的目录。1.7.0 起写入只用天 key，形如 `2026-12-08`。 */
+    fun periodDir(period: String): File = File(periodsRoot, period)
+
+    /** 1.7.0 之前的老目录（`weeks/2026-W49`）。只给迁移和老数据兼容读用。 */
+    fun legacyWeekDir(week: String): File = File(legacyWeeksRoot, week)
+
+    fun manifestFile(period: String): File = File(periodDir(period), FILE_MANIFEST)
+
+    fun classDir(period: String, id: String): File = File(periodDir(period), sanitize(id))
+
+    fun imageDir(period: String, id: String): File = File(classDir(period, id), "images")
+
+    fun imageFile(period: String, id: String, fileName: String): File =
+        File(imageDir(period, id), fileName)
+
+    /** 老结构里的图片目录（`weeks/{周次}/{班级}/images`）。只给迁移用。 */
+    fun legacyImageDir(week: String, id: String): File =
+        File(File(legacyWeekDir(week), sanitize(id)), "images")
 
     /**
-     * 磁盘上已有的所有周目录名，升序不可靠（调用方自己排）。
+     * 磁盘上已有的所有**天**目录名。
      *
-     * 给 [RoomMetaStore.loadWithMigration] 用：老数据的 `expectedSsid` 散在各周
-     * 的 manifest 里，迁移时得先知道有哪些周。顺带也给以后「历史周期列表」用。
+     * 以后做「日历标记」时用：扫一遍目录名就知道哪些天有数据，
+     * 不用把每个 manifest 都读出来。
      */
-    fun existingWeeks(): List<String> {
-        val dir = File(rootDir, "weeks")
-        if (!dir.isDirectory) return emptyList()
-        return dir.listFiles()
+    fun existingPeriods(): List<String> {
+        if (!periodsRoot.isDirectory) return emptyList()
+        return periodsRoot.listFiles()
             ?.filter { it.isDirectory }
             ?.map { it.name }
             ?: emptyList()
     }
 
-    fun manifestFile(week: String): File = File(weekDir(week), "manifest.json")
-
-    fun classDir(week: String, id: String): File = File(weekDir(week), sanitize(id))
-
-    fun imageDir(week: String, id: String): File = File(classDir(week, id), "images")
-
-    fun imageFile(week: String, id: String, fileName: String): File = File(imageDir(week, id), fileName)
+    /** 老结构里已有的周目录。只剩迁移在用。 */
+    fun legacyWeeks(): List<String> {
+        if (!legacyWeeksRoot.isDirectory) return emptyList()
+        return legacyWeeksRoot.listFiles()
+            ?.filter { it.isDirectory }
+            ?.map { it.name }
+            ?: emptyList()
+    }
 
     // ---------------------------------------------------------------- manifest
 
     @Synchronized
-    fun loadManifest(week: String): WeekManifest {
-        val file = manifestFile(week)
+    fun loadManifest(period: String): WeekManifest {
+        val file = manifestFile(period)
+        if (!file.exists()) return WeekManifest.empty(period)
+        val text = runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
+            ?: return WeekManifest.empty(period)
+        return WeekManifest.fromJson(text) ?: WeekManifest.empty(period)
+    }
+
+    /** 读 1.7.0 之前 `weeks/{周次}/manifest.json`。只给迁移和老数据兜底用。 */
+    @Synchronized
+    fun loadLegacyManifest(week: String): WeekManifest {
+        val file = File(legacyWeekDir(week), FILE_MANIFEST)
         if (!file.exists()) return WeekManifest.empty(week)
-        val text = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: return WeekManifest.empty(week)
+        val text = runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
+            ?: return WeekManifest.empty(week)
         return WeekManifest.fromJson(text) ?: WeekManifest.empty(week)
     }
 
@@ -70,7 +111,7 @@ class InspectionStore(private val context: Context) {
         val file = manifestFile(manifest.week)
         file.parentFile?.mkdirs()
         // 先写临时文件再改名，避免写一半断电导致清单损坏
-        val tmp = File(file.parentFile, "manifest.json.tmp")
+        val tmp = File(file.parentFile, "$FILE_MANIFEST.tmp")
         tmp.writeText(manifest.toJson().toString(2), Charsets.UTF_8)
         if (file.exists() && !file.delete()) {
             // 极少见：删不掉就直接覆盖
@@ -90,8 +131,8 @@ class InspectionStore(private val context: Context) {
      * 把用户通过系统 Photo Picker 选中的图片复制进私有目录，按日期重命名。
      * 返回新生成的截图记录，调用方负责用 [replaceShot] 落盘。
      */
-    fun importImage(week: String, id: String, dateKey: String, uri: Uri): ShotRecord {
-        val dir = ensureImageDir(week, id)
+    fun importImage(period: String, id: String, dateKey: String, uri: Uri): ShotRecord {
+        val dir = ensureImageDir(period, id)
         val ext = resolveExtension(uri)
         val fileName = buildFileName(id, dateKey, ext)
         val target = File(dir, fileName)
@@ -119,8 +160,8 @@ class InspectionStore(private val context: Context) {
     }
 
     /** 把测速结果卡片直接写成 PNG，不经过相册。 */
-    fun saveBitmap(week: String, id: String, dateKey: String, bitmap: Bitmap): ShotRecord {
-        val dir = ensureImageDir(week, id)
+    fun saveBitmap(period: String, id: String, dateKey: String, bitmap: Bitmap): ShotRecord {
+        val dir = ensureImageDir(period, id)
         val fileName = buildFileName(id, dateKey, "png")
         val target = File(dir, fileName)
         try {
@@ -145,14 +186,15 @@ class InspectionStore(private val context: Context) {
     }
 
     /**
-     * 写入新截图并把该班的旧图全部删掉 —— 每个班只留一张。
+     * 写入新截图并把该班**当天**的旧图全部删掉 —— 一个班一天只留一张。
+     *
      * 顺序是「先更新清单、再删旧文件」：万一删到一半出错，清单里指向的仍是新图。
      */
     @Synchronized
-    fun replaceShot(week: String, id: String, grade: String, shot: ShotRecord): WeekManifest {
-        val manifest = updateRoom(week, id, grade) { it.copy(shots = listOf(shot)) }
+    fun replaceShot(period: String, id: String, grade: String, shot: ShotRecord): WeekManifest {
+        val manifest = updateRoom(period, id, grade) { it.copy(shots = listOf(shot)) }
 
-        val dir = imageDir(week, id)
+        val dir = imageDir(period, id)
         dir.listFiles()?.forEach { file ->
             if (file.isFile && file.name != shot.fileName) {
                 runCatching { file.delete() }
@@ -162,7 +204,7 @@ class InspectionStore(private val context: Context) {
     }
 
     /**
-     * 删掉某班的归档截图，同时把它从清单里摘掉。
+     * 删掉某班当天的归档截图，同时把它从清单里摘掉。
      *
      * 顺序是「先删文件、再更新清单」：万一更新清单失败，磁盘上已经没有这张图，
      * 下次进页面 [reconcileRoom] 会把清单纠正成空的，状态最终仍然一致。
@@ -171,13 +213,13 @@ class InspectionStore(private val context: Context) {
      * 删完 shots 为空，[RoomRecord.done] 自动变 false —— 这个班回到未完成。
      */
     @Synchronized
-    fun deleteShot(week: String, id: String, grade: String, fileName: String): WeekManifest {
-        val file = imageFile(week, id, fileName)
+    fun deleteShot(period: String, id: String, grade: String, fileName: String): WeekManifest {
+        val file = imageFile(period, id, fileName)
         // 文件可能已经被别处清掉了（比如用户手动删过），这时不该报错挡住清单更新
         if (file.exists() && !file.delete()) {
             throw IOException("删除失败，文件可能正被占用")
         }
-        return updateRoom(week, id, grade) { record ->
+        return updateRoom(period, id, grade) { record ->
             record.copy(shots = record.shots.filterNot { it.fileName == fileName })
         }
     }
@@ -186,14 +228,14 @@ class InspectionStore(private val context: Context) {
      * 以磁盘为准校正某个班级的截图列表。
      * 场景：复制成功但写 manifest 前被杀进程、用户手动删了文件、历史数据迁移。
      *
-     * 新版每班只留一张，所以磁盘上若有多个（旧版本遗留），只认最新的那个；
+     * 每班每天只留一张，所以磁盘上若有多个（旧版本遗留），只认最新的那个；
      * 旧文件不主动删 —— 那是用户的历史数据，等下次归档时由 [replaceShot] 清理。
      */
     @Synchronized
-    fun reconcileRoom(week: String, id: String, grade: String): WeekManifest {
-        val manifest = loadManifest(week)
+    fun reconcileRoom(period: String, id: String, grade: String): WeekManifest {
+        val manifest = loadManifest(period)
         val existing = manifest.rooms[id] ?: RoomRecord(grade = grade, id = id)
-        val latest = imageDir(week, id).listFiles()
+        val latest = imageDir(period, id).listFiles()
             ?.filter { it.isFile }
             ?.maxByOrNull { it.lastModified() }
 
@@ -223,12 +265,12 @@ class InspectionStore(private val context: Context) {
      */
     @Synchronized
     fun updateRoom(
-        week: String,
+        period: String,
         id: String,
         grade: String,
         transform: (RoomRecord) -> RoomRecord
     ): WeekManifest {
-        val manifest = loadManifest(week)
+        val manifest = loadManifest(period)
         val current = manifest.rooms[id] ?: RoomRecord(grade = grade, id = id)
         val updated = transform(current).copy(
             grade = grade.ifEmpty { current.grade },
@@ -242,17 +284,17 @@ class InspectionStore(private val context: Context) {
 
     // ---------------------------------------------------------------- 统计
 
-    /** 本周数据总大小（字节），导出前展示用。 */
-    fun weekSizeBytes(week: String): Long {
-        val dir = weekDir(week)
+    /** 某个周期目录的总大小（字节），导出前展示用。 */
+    fun periodSizeBytes(period: String): Long {
+        val dir = periodDir(period)
         if (!dir.exists()) return 0L
         return dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
     }
 
     // ---------------------------------------------------------------- 内部工具
 
-    private fun ensureImageDir(week: String, id: String): File {
-        val dir = imageDir(week, id)
+    private fun ensureImageDir(period: String, id: String): File {
+        val dir = imageDir(period, id)
         if (!dir.exists() && !dir.mkdirs()) throw IOException("无法创建图片目录：${dir.absolutePath}")
         return dir
     }
@@ -282,8 +324,12 @@ class InspectionStore(private val context: Context) {
     }
 
     companion object {
-        /** 数据根目录名。RoomMetaStore 也落在它下面，所以不私有。 */
+        /** 数据根目录名。RoomMetaStore / PeriodMigrator 也落在它下面，所以不私有。 */
         const val ROOT_DIR_NAME = "inspection"
+        const val PERIODS_DIR_NAME = "periods"
+        const val LEGACY_WEEKS_DIR_NAME = "weeks"
+        const val FILE_MANIFEST = "manifest.json"
+
         private const val BUFFER_SIZE = 64 * 1024
         private val KNOWN_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp", "gif", "heic")
     }

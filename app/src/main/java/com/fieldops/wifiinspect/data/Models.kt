@@ -218,11 +218,14 @@ data class WeekManifest(
 
     companion object {
         /**
+         * 5：落盘粒度从「周」改成「天」，`week` 字段的取值变成 `2026-12-08` 这种形式。
+         *    结构没变，只是这个清单代表的范围从一周变成一天 —— 周视图由
+         *    [PeriodAggregator] 现场聚合，不落盘。
          * 4：完成状态改为由「有没有归档截图」推导，不再存 done 字段。
          * 3：RoomStatus 收成两档、ShotRecord 去掉 type、RoomRecord 增加 net。
          * 2 及更早的旧数据仍能读 —— 多余字段忽略，缺失字段走默认值。
          */
-        const val SCHEMA_VERSION = 4
+        const val SCHEMA_VERSION = 5
 
         fun empty(week: String) = WeekManifest(week = week)
 

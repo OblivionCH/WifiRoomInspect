@@ -43,16 +43,24 @@ object ZipExporter {
         val sizeBytes: Long
     )
 
+    /**
+     * 导出某一周。
+     *
+     * 1.7.0 起数据按天散在 `periods/2026-12-08/`、`periods/2026-12-09/` 里，
+     * 所以这里接收的是**聚合后的快照**（[PeriodSnapshot]），而不是一个目录。
+     * 每个班的图在哪个天目录，由 [PeriodSnapshot.dayOfRoom] 告诉 —— 不能
+     * 拿"导出这天"去凑，那会漏掉周一测的班。
+     */
     fun exportWeek(
         context: Context,
         store: InspectionStore,
-        week: String,
+        snapshot: PeriodSnapshot,
         rooms: List<RoomInfo>
     ): Result {
-        val weekDir = store.weekDir(week)
-        if (!weekDir.exists()) throw IOException("本周还没有任何巡检数据，先归档几张截图再导出")
-
-        val manifest = store.loadManifest(week)
+        val manifest = snapshot.manifest
+        if (manifest.rooms.isEmpty()) {
+            throw IOException("这一周还没有任何巡检数据，先归档几张截图再导出")
+        }
 
         // 按当前清单筛一遍：不在清单里的班级（历史残留的 J101 之类）直接丢掉
         val keptRooms = LinkedHashMap<String, RoomRecord>()
@@ -65,8 +73,9 @@ object ZipExporter {
             if (record.shots.isEmpty() && record.net == null) return@roomLoop
             keptRooms[room.id] = record
 
+            val day = snapshot.dayOfRoom[room.id] ?: return@roomLoop
             record.shots.forEach shotLoop@ { shot ->
-                val file = store.imageFile(week, room.id, shot.fileName)
+                val file = store.imageFile(day, room.id, shot.fileName)
                 if (!file.isFile) return@shotLoop
                 val entryName = uniqueName(file.name, usedNames)
                 images += entryName to file
@@ -74,7 +83,7 @@ object ZipExporter {
         }
 
         if (keptRooms.isEmpty()) {
-            throw IOException("本周还没有可导出的数据，先测一个班并归档截图")
+            throw IOException("这一周还没有可导出的数据，先测一个班并归档截图")
         }
 
         // 文件名就用导出当天的日期，和截图命名保持同一套习惯（2026-12-01.png），
@@ -82,7 +91,11 @@ object ZipExporter {
         val fileName = "${WeekUtil.currentDateKey()}.zip"
         val tmp = File(context.cacheDir, "export_$fileName")
         // 清单也过滤：否则已经删掉的班级还挂在 manifest.json 的 rooms 里
-        val filtered = WeekManifest(week = week, rooms = keptRooms, updatedAt = manifest.updatedAt)
+        val filtered = WeekManifest(
+            week = snapshot.weekKey,
+            rooms = keptRooms,
+            updatedAt = manifest.updatedAt
+        )
 
         try {
             ZipOutputStream(BufferedOutputStream(FileOutputStream(tmp))).use { zos ->

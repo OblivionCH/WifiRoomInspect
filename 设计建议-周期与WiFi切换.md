@@ -265,8 +265,14 @@ startActivity(Intent(Settings.Panel.ACTION_WIFI))  // Android 10+ 悬浮半屏�
 |---|---|---|
 | 1 | ✅ 已完成 | 1.6.0（`ui/ClassPickerSheet.kt`），1.6.1 补了当前班居中 + 反白选中态 |
 | 2 | ✅ 已完成 | 1.6.0（`RoomRecord.expectedSsid` + 不一致红字），1.6.1 把 SSID 显示到班级格子副标题 |
-| 3 | ⬜ 未开始 | 周期化。日历作为「日」的主入口，落盘统一 `periods/{key}`，只有「天」可写 |
+| 3 | 🟡 存储已完成，UI 未做 | 1.6.5 落盘改成 `periods/{天}/` + `PeriodAggregator` 聚合 + `PeriodMigrator` 迁移（copy 不 move）。剩 P3（日历弹层 + 历史周只读态）和 P4（按选中周导出） |
+
 | 4 | ✅ 已完成 | 1.6.2（`data/WifiConnector.kt` + `ui/WifiPickerSheet.kt`，`NetProbe` 全量绑定 `Network`） |
+
+### 3 的落地和本来的设想有出入的地方
+
+- **没有做「日/周/月」标签**。需求方确认"一天跑完、一周跑一次"之后，这三个标签就变成了"切来切去结果一样"。**显示单位只保留「周」**，日历的作用从"选哪天"变成"选哪一周"。见第六节。
+- **`expectedSsid` 提前提到了班级级**（1.6.3 的 P0）。原设计没提这一条，但按天落盘之后，同一个班每天都是新记录，周期级的 SSID 会错位。这个必须在存储改造之前做完。
 
 ### 4 的落地和本来的设想有出入的地方
 

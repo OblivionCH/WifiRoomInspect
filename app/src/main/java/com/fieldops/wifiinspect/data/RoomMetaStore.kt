@@ -58,6 +58,9 @@ class RoomMetaStore(private val context: Context) {
      * 只在 `room-meta.json` **不存在**时执行：存在就说明已经迁过（哪怕里面是空的，
      * 也说明用户确实一个班都没记过，不该再拿历史数据把它填回去）。
      *
+     * 读的是**老结构**（`weeks/`）：1.7.0 改成按天存之后，SSID 已经不再写进 manifest，
+     * 新结构里只有旧版升级时复制过去的那一份，而老目录里的数据最全。
+     *
      * 同一个班可能在多个周里都有值，取最近那一周的 —— 周次键 `2026-W49` 的字典序
      * 就是时间序，降序扫一遍，先遇到的优先。
      */
@@ -66,8 +69,8 @@ class RoomMetaStore(private val context: Context) {
         if (file.exists()) return load()
 
         val migrated = LinkedHashMap<String, String>()
-        store.existingWeeks().sortedDescending().forEach { week ->
-            val manifest = store.loadManifest(week)
+        store.legacyWeeks().sortedDescending().forEach { week ->
+            val manifest = store.loadLegacyManifest(week)
             manifest.rooms.values.forEach { record ->
                 val ssid = record.expectedSsid?.trim()
                 if (!ssid.isNullOrEmpty() && !migrated.containsKey(record.id)) {
