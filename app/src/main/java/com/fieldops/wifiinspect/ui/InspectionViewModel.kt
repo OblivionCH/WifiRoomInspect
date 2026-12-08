@@ -1,0 +1,402 @@
+package com.fieldops.wifiinspect.ui
+
+import android.app.Application
+import android.graphics.Bitmap
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.fieldops.wifiinspect.data.ClassRepository
+import com.fieldops.wifiinspect.data.InspectionStore
+import com.fieldops.wifiinspect.data.NetProbe
+import com.fieldops.wifiinspect.data.ProbeStage
+import com.fieldops.wifiinspect.data.RoomInfo
+import com.fieldops.wifiinspect.data.RoomRecord
+import com.fieldops.wifiinspect.data.RoomStatus
+import com.fieldops.wifiinspect.data.ShotRecord
+import com.fieldops.wifiinspect.data.WeekManifest
+import com.fieldops.wifiinspect.data.WifiState
+import com.fieldops.wifiinspect.data.WifiStateHelper
+import com.fieldops.wifiinspect.data.ZipExporter
+import com.fieldops.wifiinspect.util.WeekUtil
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+/** 整个 App 的 UI 状态。 */
+data class InspectionUiState(
+    val loading: Boolean = true,
+    val week: String = "",
+    /** 界面上一律显示这个日期（2026-12-01），周次只作为落盘的目录名，不露面。 */
+    val dateKey: String = "",
+    val classes: List<RoomInfo> = emptyList(),
+    /** 学校名，来自 classes.json 的根节点，会出现在归档截图的标题行里。 */
+    val school: String = ClassRepository.DEFAULT_SCHOOL,
+    val manifest: WeekManifest = WeekManifest.empty(""),
+    val busy: Boolean = false,
+    val message: String? = null,
+    val loadError: String? = null,
+    val wifi: WifiState = WifiState(),
+    val netRunning: Boolean = false,
+    val netStage: ProbeStage? = null,
+    /**
+     * 刚导出完的文件。UI 拿到它就去拉微信分享，处理完必须调
+     * [InspectionViewModel.clearExported] 清掉，否则每次重组都会再弹一次。
+     */
+    val exported: ZipExporter.Result? = null
+) {
+    val totalCount: Int get() = classes.size
+    val doneCount: Int get() = classes.count { manifest.rooms[it.id]?.done == true }
+
+    /** 年级顺序，用于分组展示。 */
+    val grades: List<String> get() = classes.map { it.grade }.distinct()
+
+    fun recordOf(room: RoomInfo): RoomRecord? = manifest.rooms[room.id]
+
+    fun classesOf(grade: String): List<RoomInfo> = classes.filter { it.grade == grade }
+
+    fun doneCountOf(grade: String): Int =
+        classesOf(grade).count { manifest.rooms[it.id]?.done == true }
+}
+
+/**
+ * 唯一的状态持有者。所有文件操作和网络请求都在 Dispatchers.IO 上执行，
+ * 主线程只做状态更新，避免 ANR。
+ *
+ * 测速过程中的实时速度单独走 [_liveSpeed]：它每 100ms 变一次，
+ * 如果塞进 [InspectionUiState] 会让整页跟着重组，指针卡顿。
+ */
+class InspectionViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val store = InspectionStore(application)
+    private val classRepository = ClassRepository(application)
+
+    private val _state = MutableStateFlow(InspectionUiState())
+    val state: StateFlow<InspectionUiState> = _state.asStateFlow()
+
+    private val _liveSpeed = MutableStateFlow(0.0)
+    val liveSpeed: StateFlow<Double> = _liveSpeed.asStateFlow()
+
+    private var netJob: Job? = null
+
+    init {
+        reload()
+    }
+
+    fun reload() {
+        viewModelScope.launch {
+            _state.update { it.copy(loading = true, loadError = null) }
+            val week = WeekUtil.currentWeekKey()
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val classes = classRepository.load()
+                    val school = classRepository.schoolName()
+                    val manifest = store.loadManifest(week)
+                    val wifi = WifiStateHelper.read(getApplication())
+                    Loaded(classes, school, manifest, wifi)
+                }
+            }
+            result.onSuccess { (classes, school, manifest, wifi) ->
+                _state.update {
+                    it.copy(
+                        loading = false,
+                        week = week,
+                        dateKey = WeekUtil.currentDateKey(),
+                        classes = classes,
+                        school = school,
+                        manifest = manifest,
+                        wifi = wifi
+                    )
+                }
+            }.onFailure { error ->
+                _state.update {
+                    it.copy(loading = false, loadError = error.message ?: "读取班级清单失败")
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- 班级管理
+
+    fun addClass(grade: String, label: String) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val finalLabel = label.trim()
+                    if (finalLabel.isNotEmpty() && classRepository.labelExists(grade, finalLabel)) {
+                        throw IllegalStateException("「$grade $finalLabel」已经在清单里了")
+                    }
+                    classRepository.addClass(grade, finalLabel) to finalLabel
+                }
+            }
+            result.onSuccess { (classes, finalLabel) ->
+                _state.update {
+                    it.copy(classes = classes, message = "已添加 $grade ${finalLabel.ifBlank { "新班级" }}")
+                }
+            }.onFailure { error ->
+                _state.update { it.copy(message = "添加失败：${error.message}") }
+            }
+        }
+    }
+
+    fun removeClass(room: RoomInfo) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { classRepository.removeClass(room.id) }
+            }
+            result.onSuccess { classes ->
+                _state.update {
+                    it.copy(classes = classes, message = "已从清单移除 ${room.fullName}，已归档的截图保留在手机上")
+                }
+            }.onFailure { error ->
+                _state.update { it.copy(message = "删除失败：${error.message}") }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- 巡检操作
+
+    /** 进入班级详情时以磁盘为准校正一次截图列表。 */
+    fun refreshRoom(room: RoomInfo) {
+        val week = _state.value.week
+        if (week.isEmpty()) return
+        viewModelScope.launch {
+            val manifest = withContext(Dispatchers.IO) {
+                runCatching { store.reconcileRoom(week, room.id, room.grade) }.getOrNull()
+            }
+            if (manifest != null) _state.update { it.copy(manifest = manifest) }
+        }
+    }
+
+    /**
+     * 检查是否跨天/跨周。
+     *
+     * week 和 dateKey 只在 [reload] 时算一次，App 挂着过夜就会出现
+     * 「界面显示昨天、归档文件名是今天」；跨周还会把数据写进上一周的目录。
+     * 每次回到前台比一次，变了就重载。
+     */
+    fun checkDateRollover() {
+        if (_state.value.loading || _state.value.netRunning) return
+        if (WeekUtil.currentWeekKey() != _state.value.week) reload()
+    }
+
+    // ---------------------------------------------------------------- 网络测试
+
+    /**
+     * 跑一次网络测试，完成后自动把结论写进巡检记录。
+     *
+     * 结论仍可手动改 —— 自动测的是"此刻这条链路"，而巡检员可能知道
+     * 这个班本来就有已知问题，需要人工覆盖。
+     */
+    fun runNetTest(room: RoomInfo) {
+        if (_state.value.netRunning) return
+        val week = _state.value.week
+        if (week.isEmpty()) return
+
+        netJob = viewModelScope.launch {
+            _liveSpeed.value = 0.0
+            _state.update { it.copy(netRunning = true, netStage = ProbeStage.LATENCY) }
+
+            // 不能用 runCatching：它会把协程取消也当成"失败"，弹一句
+            // 「测试失败：Job was cancelled」。取消是用户主动的，不该报错
+            val result = try {
+                Result.success(
+                    NetProbe.run(
+                        onStage = { stage -> _state.update { s -> s.copy(netStage = stage) } },
+                        onLiveSpeed = { speed -> _liveSpeed.value = speed }
+                    )
+                )
+            } catch (e: CancellationException) {
+                // 状态已经在 cancelNetTest() 里收尾了，这里直接退出
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+
+            result.onSuccess { r ->
+                val manifest = withContext(Dispatchers.IO) {
+                    runCatching {
+                        store.updateRoom(week, room.id, room.grade) { rec ->
+                            rec.copy(
+                                net = r.toSnapshot(),
+                                status = if (r.normal) RoomStatus.NORMAL.name else RoomStatus.ABNORMAL.name
+                            )
+                        }
+                    }.getOrNull()
+                }
+                _liveSpeed.value = 0.0
+                _state.update {
+                    it.copy(
+                        netRunning = false,
+                        netStage = null,
+                        manifest = manifest ?: it.manifest,
+                        message = if (r.normal) "网络正常" else "网络异常：${r.verdictNote ?: "未知原因"}"
+                    )
+                }
+            }.onFailure { error ->
+                _liveSpeed.value = 0.0
+                _state.update {
+                    it.copy(
+                        netRunning = false,
+                        netStage = null,
+                        message = "测试失败：${error.message ?: "未知错误"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelNetTest() {
+        netJob?.cancel()
+        netJob = null
+        _liveSpeed.value = 0.0
+        _state.update { it.copy(netRunning = false, netStage = null, message = "已取消测试") }
+    }
+
+    fun refreshWifi() {
+        viewModelScope.launch {
+            val wifi = withContext(Dispatchers.IO) {
+                runCatching { WifiStateHelper.read(getApplication()) }.getOrDefault(WifiState())
+            }
+            _state.update { it.copy(wifi = wifi) }
+        }
+    }
+
+    // ---------------------------------------------------------------- 归档
+
+    /** 从相册选一张第三方 App 的截图归档。每班只留一张，旧的会被替换。 */
+    fun archiveFromPicker(room: RoomInfo, uri: Uri) {
+        val week = _state.value.week
+        if (week.isEmpty()) return
+        viewModelScope.launch {
+            _state.update { it.copy(busy = true) }
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val shot = store.importImage(week, room.id, WeekUtil.currentDateKey(), uri)
+                    store.replaceShot(week, room.id, room.grade, shot)
+                }
+            }
+            result.onSuccess { manifest ->
+                _state.update {
+                    it.copy(busy = false, manifest = manifest, message = "已归档截图，${room.fullName} 完成")
+                }
+            }.onFailure { error ->
+                _state.update { it.copy(busy = false, message = "归档失败：${error.message}") }
+            }
+        }
+    }
+
+    /** 把测速卡片渲染出的 Bitmap 直接归档，不经过相册。 */
+    fun archiveNetBitmap(room: RoomInfo, bitmap: Bitmap) {
+        val week = _state.value.week
+        if (week.isEmpty()) return
+        viewModelScope.launch {
+            _state.update { it.copy(busy = true) }
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val shot = store.saveBitmap(week, room.id, WeekUtil.currentDateKey(), bitmap)
+                    store.replaceShot(week, room.id, room.grade, shot)
+                }
+            }
+            result.onSuccess { manifest ->
+                _state.update {
+                    it.copy(busy = false, manifest = manifest, message = "已归档测速结果，${room.fullName} 完成")
+                }
+            }.onFailure { error ->
+                _state.update { it.copy(busy = false, message = "归档失败：${error.message}") }
+            }
+        }
+    }
+
+    /**
+     * 删掉某班已归档的截图。
+     *
+     * 删除后这个班的 shots 为空，完成状态自动变回未完成 —— 不需要额外再点一次
+     * 「撤销完成」，这是 1.4.2 把完成状态交给截图管理的直接好处。
+     */
+    fun deleteShot(room: RoomInfo, shot: ShotRecord) {
+        val week = _state.value.week
+        if (week.isEmpty()) return
+        viewModelScope.launch {
+            _state.update { it.copy(busy = true) }
+            val result = withContext(Dispatchers.IO) {
+                runCatching { store.deleteShot(week, room.id, room.grade, shot.fileName) }
+            }
+            result.onSuccess { manifest ->
+                _state.update {
+                    it.copy(
+                        busy = false,
+                        manifest = manifest,
+                        message = "已删除截图，${room.fullName} 回到未完成"
+                    )
+                }
+            }.onFailure { error ->
+                _state.update { it.copy(busy = false, message = "删除失败：${error.message}") }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- 导出
+
+    /** 导出本周数据为 zip，落到系统下载目录。只导出当前清单里的班级。 */
+    fun exportWeek() {
+        val snapshot = _state.value
+        val week = snapshot.week
+        if (week.isEmpty()) return
+        viewModelScope.launch {
+            _state.update { it.copy(busy = true) }
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    ZipExporter.exportWeek(
+                        getApplication<Application>(),
+                        store,
+                        week,
+                        snapshot.classes
+                    )
+                }
+            }
+            result.onSuccess { export ->
+                val mb = export.sizeBytes / 1024.0 / 1024.0
+                val text = "已导出到 ${export.displayPath}（" + String.format("%.1f", mb) + " MB）"
+                // 带上 exported，UI 收到就直接拉起微信发送
+                _state.update { it.copy(busy = false, message = text, exported = export) }
+            }.onFailure { error ->
+                _state.update { it.copy(busy = false, message = "导出失败：${error.message}") }
+            }
+        }
+    }
+
+    /** UI 处理完分享后清掉，避免重复拉起。 */
+    fun clearExported() {
+        _state.update { it.copy(exported = null) }
+    }
+
+    fun clearMessage() {
+        _state.update { it.copy(message = null) }
+    }
+
+    /** 手动指定周次（补录上周数据用），传 null 恢复自动计算。 */
+    fun switchWeek(week: String?) {
+        WeekUtil.setWeekOverride(week)
+        reload()
+    }
+
+    /** 取截图文件，供 UI 预览。只构造 File 对象，不做 IO。 */
+    fun imageFile(room: RoomInfo, fileName: String): File =
+        store.imageFile(_state.value.week, room.id, fileName)
+
+}
+
+/** reload() 一次 IO 读回来的东西，省得拆成多次 withContext。 */
+private data class Loaded(
+    val classes: List<RoomInfo>,
+    val school: String,
+    val manifest: WeekManifest,
+    val wifi: WifiState
+)

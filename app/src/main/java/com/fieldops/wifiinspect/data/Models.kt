@@ -1,0 +1,225 @@
+package com.fieldops.wifiinspect.data
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * 一个班级。
+ *
+ * 三个字段各有分工，不能合并：
+ * - [grade]：年级显示名，高一 / 高二 / 高三，用于分组
+ * - [label]：班级显示名，1班 / 2班，用于格子上的大字
+ * - [id]：稳定标识，G1-01，只用于文件名和 manifest 的键
+ *
+ * 为什么要单独的 id：班级名是中文，塞进文件名会在 zip 里乱码，
+ * 而且「高一1班」和「高二1班」经过同一套清洗规则会被压成同样的名字。
+ * id 是纯 ASCII 且全局唯一，删除后也不复用。
+ */
+data class RoomInfo(
+    val grade: String,
+    val label: String,
+    val id: String
+) {
+    /**
+     * 显示用的班级名，数字班号中间补一个空格：「1班」→「1 班」。
+     *
+     * 只影响显示，[label] 本身和落盘的数据都不动 —— 名字里的空格要是进了
+     * 文件名或 JSON 键，以后想按班号排序、按班号匹配就得先清洗一遍。
+     * 非数字的班名（比如「实验班」）原样返回，不会被拆成「实验 班」。
+     */
+    val labelDisplay: String
+        get() {
+            val core = label.removeSuffix("班").trim()
+            return if (core.isNotEmpty() && core.all { it.isDigit() }) "$core 班" else label
+        }
+
+    /** 完整显示名，例如「高一 1 班」。 */
+    val fullName: String get() = "$grade $labelDisplay"
+}
+
+/**
+ * 单个班级的巡检结论。
+ *
+ * 从 1.3.0 起只保留两档：网络测试自动给出结论，不再需要人工细分
+ * 「弱信号 / 有丢包 / 速率不达标 / BSSID 不匹配」。旧数据里那四种值
+ * 在读取时统一折算成 [ABNORMAL]，不会丢记录。
+ */
+enum class RoomStatus(val label: String) {
+    NORMAL("正常"),
+    ABNORMAL("不正常");
+
+    companion object {
+        /** 1.2.x 及更早版本用过的细分结论，读到时一律归为「不正常」。 */
+        private val LEGACY = setOf("WEAK_SIGNAL", "PACKET_LOSS", "LOW_SPEED", "BSSID_MISMATCH")
+
+        fun fromName(value: String?): RoomStatus? {
+            if (value.isNullOrBlank()) return null
+            return entries.firstOrNull { it.name == value } ?: if (value in LEGACY) ABNORMAL else null
+        }
+    }
+}
+
+/** 一张已归档的截图。每班只保留一张，所以没有类型、没有序号。 */
+data class ShotRecord(
+    val fileName: String,
+    val createdAt: Long,
+    val sizeBytes: Long
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("file", fileName)
+        put("createdAt", createdAt)
+        put("sizeBytes", sizeBytes)
+    }
+
+    companion object {
+        fun fromJson(json: JSONObject) = ShotRecord(
+            fileName = json.optString("file"),
+            createdAt = json.optLong("createdAt", 0L),
+            sizeBytes = json.optLong("sizeBytes", 0L)
+        )
+    }
+}
+
+/**
+ * 一次网络测试的结果快照，落盘到 manifest。
+ * 存下来是为了再次进入这个班时能直接看到上次的结果，不用重测。
+ *
+ * 1.4.0 去掉了上传速度：国内的公开测速端点里，愿意收数据的基本只有境外节点，
+ * 测出来的是学校国际出口的带宽，跟这个班 WiFi 好不好没关系，留着只会误导。
+ * 旧数据里的 upMbps 读出来直接忽略，不报错。
+ */
+data class NetSnapshot(
+    val latencyMs: Long? = null,
+    val downMbps: Double? = null,
+    val online: Boolean = false,
+    val normal: Boolean = false,
+    val testedAt: Long = 0L
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("latencyMs", latencyMs ?: JSONObject.NULL)
+        put("downMbps", downMbps ?: JSONObject.NULL)
+        put("online", online)
+        put("normal", normal)
+        put("testedAt", testedAt)
+    }
+
+    companion object {
+        fun fromJson(json: JSONObject?): NetSnapshot? {
+            if (json == null) return null
+            return NetSnapshot(
+                latencyMs = if (json.isNull("latencyMs")) null else json.optLong("latencyMs"),
+                downMbps = if (json.isNull("downMbps")) null else json.optDouble("downMbps"),
+                online = json.optBoolean("online", false),
+                normal = json.optBoolean("normal", false),
+                testedAt = json.optLong("testedAt", 0L)
+            )
+        }
+    }
+}
+
+/** 某个班级在某一周内的巡检记录。 */
+data class RoomRecord(
+    val grade: String = "",
+    val id: String = "",
+    val status: String? = null,
+    val updatedAt: Long = 0L,
+    val shots: List<ShotRecord> = emptyList(),
+    val net: NetSnapshot? = null
+) {
+    val statusEnum: RoomStatus? get() = RoomStatus.fromName(status)
+    val shotCount: Int get() = shots.size
+
+    /**
+     * 完成 = 归档了截图。
+     *
+     * 1.4.2 起不再单独存 done 字段。以前「点完成」和「有截图」是两个独立状态，
+     * 会出现「勾了完成但没图」「有图但没勾完成」这种自相矛盾的记录，还得靠人工纠偏。
+     * 现在只认截图：归档一张就算完成，删掉就自动回到未完成。
+     */
+    val done: Boolean get() = shots.isNotEmpty()
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("grade", grade)
+        put("id", id)
+        put("status", status ?: JSONObject.NULL)
+        put("updatedAt", updatedAt)
+        put("shots", JSONArray().apply { shots.forEach { put(it.toJson()) } })
+        put("net", net?.toJson() ?: JSONObject.NULL)
+    }
+
+    companion object {
+        fun fromJson(json: JSONObject): RoomRecord {
+            val shots = ArrayList<ShotRecord>()
+            val array = json.optJSONArray("shots")
+            if (array != null) {
+                for (i in 0 until array.length()) {
+                    array.optJSONObject(i)?.let { shots += ShotRecord.fromJson(it) }
+                }
+            }
+            return RoomRecord(
+                grade = json.optString("grade", ""),
+                id = json.optString("id", ""),
+                status = if (json.isNull("status")) null else json.optString("status").ifEmpty { null },
+                updatedAt = json.optLong("updatedAt", 0L),
+                shots = shots,
+                net = NetSnapshot.fromJson(json.optJSONObject("net"))
+            )
+        }
+    }
+}
+
+/**
+ * 一周的清单，落盘为 files/inspection/weeks/{周次}/manifest.json。
+ * 这是本周所有班级状态的唯一数据源，键是班级 id。
+ */
+data class WeekManifest(
+    val week: String,
+    val rooms: Map<String, RoomRecord> = emptyMap(),
+    val updatedAt: Long = 0L
+) {
+    val doneCount: Int get() = rooms.values.count { it.done }
+    val shotCount: Int get() = rooms.values.sumOf { it.shots.size }
+
+    fun record(id: String): RoomRecord? = rooms[id]
+
+    fun withRoom(record: RoomRecord): WeekManifest =
+        copy(rooms = rooms + (record.id to record), updatedAt = System.currentTimeMillis())
+
+    fun toJson(): JSONObject {
+        val roomObj = JSONObject()
+        rooms.forEach { (key, value) -> roomObj.put(key, value.toJson()) }
+        return JSONObject().apply {
+            put("schemaVersion", SCHEMA_VERSION)
+            put("week", week)
+            put("updatedAt", updatedAt)
+            put("rooms", roomObj)
+        }
+    }
+
+    companion object {
+        /**
+         * 4：完成状态改为由「有没有归档截图」推导，不再存 done 字段。
+         * 3：RoomStatus 收成两档、ShotRecord 去掉 type、RoomRecord 增加 net。
+         * 2 及更早的旧数据仍能读 —— 多余字段忽略，缺失字段走默认值。
+         */
+        const val SCHEMA_VERSION = 4
+
+        fun empty(week: String) = WeekManifest(week = week)
+
+        fun fromJson(text: String): WeekManifest? = runCatching {
+            val json = JSONObject(text)
+            val roomObj = json.optJSONObject("rooms") ?: JSONObject()
+            val map = LinkedHashMap<String, RoomRecord>()
+            val keys = roomObj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                roomObj.optJSONObject(key)?.let { map[key] = RoomRecord.fromJson(it) }
+            }
+            WeekManifest(
+                week = json.optString("week"),
+                rooms = map,
+                updatedAt = json.optLong("updatedAt", 0L)
+            )
+        }.getOrNull()
+    }
+}

@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "school": "弘益高级中学",
+  "grades": [
+    { "name": "高一", "prefix": "G1", "count": 16 },
+    { "name": "高二", "prefix": "G2", "count": 16 },
+    { "name": "高三", "prefix": "G3", "count": 16 }
+  ]
+}

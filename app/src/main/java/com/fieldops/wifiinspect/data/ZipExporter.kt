@@ -1,0 +1,175 @@
+package com.fieldops.wifiinspect.data
+
+import android.content.ContentValues
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import androidx.annotation.RequiresApi
+import com.fieldops.wifiinspect.util.WeekUtil
+import java.io.BufferedOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+/**
+ * 把某一周的巡检数据打包成 zip 并放到系统「下载」目录。
+ *
+ * zip 内部是**平铺**的，不建班级子目录：
+ *   manifest.json
+ *   2026-12-01_G1-01.png
+ *   2026-12-03_G2-03.png
+ *
+ * 为什么不按班级分目录：每班一周只有一张图，文件名里已经带班级 ID
+ * （`G1-01`），解压后一眼能区分。分成 `G1-01/images/xxx.png` 只会让人
+ * 多点两层才能看到图。
+ *
+ * 导出的内容以**当前班级清单**为准（[rooms] 参数）：磁盘上可能还留着
+ * 已经删掉的班级目录 —— 比如 1.2.0 之前用「楼层+教室号」命名的 `J101`，
+ * 那是历史残留，不该混进这一周的报告里。manifest 同样按当前清单过滤。
+ *
+ * Android 10+ 走 MediaStore，不需要存储权限；
+ * Android 9 及以下写公共下载目录，需要 WRITE_EXTERNAL_STORAGE（UI 层已处理申请）。
+ */
+object ZipExporter {
+
+    /** 导出结果，[displayPath] 用于提示用户去哪儿找文件。 */
+    data class Result(
+        val displayPath: String,
+        val uri: Uri?,
+        val sizeBytes: Long
+    )
+
+    fun exportWeek(
+        context: Context,
+        store: InspectionStore,
+        week: String,
+        rooms: List<RoomInfo>
+    ): Result {
+        val weekDir = store.weekDir(week)
+        if (!weekDir.exists()) throw IOException("本周还没有任何巡检数据，先归档几张截图再导出")
+
+        val manifest = store.loadManifest(week)
+
+        // 按当前清单筛一遍：不在清单里的班级（历史残留的 J101 之类）直接丢掉
+        val keptRooms = LinkedHashMap<String, RoomRecord>()
+        val images = ArrayList<Pair<String, File>>() // 平铺后的文件名 → 源文件
+        val usedNames = HashSet<String>()
+
+        rooms.forEach roomLoop@ { room ->
+            val record = manifest.rooms[room.id] ?: return@roomLoop
+            // 既没截图也没测速结果的空记录不用带出去
+            if (record.shots.isEmpty() && record.net == null) return@roomLoop
+            keptRooms[room.id] = record
+
+            record.shots.forEach shotLoop@ { shot ->
+                val file = store.imageFile(week, room.id, shot.fileName)
+                if (!file.isFile) return@shotLoop
+                val entryName = uniqueName(file.name, usedNames)
+                images += entryName to file
+            }
+        }
+
+        if (keptRooms.isEmpty()) {
+            throw IOException("本周还没有可导出的数据，先测一个班并归档截图")
+        }
+
+        // 文件名就用导出当天的日期，和截图命名保持同一套习惯（2026-12-01.png），
+        // 下载目录里天然按时间排好，发到微信里也一眼看出是哪天导的
+        val fileName = "${WeekUtil.currentDateKey()}.zip"
+        val tmp = File(context.cacheDir, "export_$fileName")
+        // 清单也过滤：否则已经删掉的班级还挂在 manifest.json 的 rooms 里
+        val filtered = WeekManifest(week = week, rooms = keptRooms, updatedAt = manifest.updatedAt)
+
+        try {
+            ZipOutputStream(BufferedOutputStream(FileOutputStream(tmp))).use { zos ->
+                zos.putNextEntry(ZipEntry("manifest.json"))
+                zos.write(filtered.toJson().toString(2).toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+
+                images.forEach { (entryName, file) ->
+                    zos.putNextEntry(ZipEntry(entryName))
+                    file.inputStream().use { input -> input.copyTo(zos) }
+                    zos.closeEntry()
+                }
+                zos.finish()
+            }
+            val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                writeViaMediaStore(context, tmp, fileName)
+            } else {
+                writeToLegacyDownloads(tmp, fileName)
+            }
+            return result.copy(sizeBytes = tmp.length())
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    /**
+     * 文件名带班级 ID，理论上不会撞；真撞了（比如手动改过文件）加序号，
+     * 别让 [ZipEntry] 覆盖前一张。
+     */
+    private fun uniqueName(raw: String, used: MutableSet<String>): String {
+        if (used.add(raw)) return raw
+        val base = raw.substringBeforeLast('.', raw)
+        val ext = raw.substringAfterLast('.', "")
+        val suffix = if (ext.isEmpty()) "" else ".$ext"
+        var index = 2
+        while (true) {
+            val candidate = "${base}_$index$suffix"
+            if (used.add(candidate)) return candidate
+            index++
+        }
+    }
+
+    /** Android 10+：通过 MediaStore 落到 Download/WiFiInspect/，全程免权限。 */
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun writeViaMediaStore(context: Context, src: File, fileName: String): Result {
+        val resolver = context.contentResolver
+        val relativePath = Environment.DIRECTORY_DOWNLOADS + "/" + SUB_DIR
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+            put(MediaStore.MediaColumns.MIME_TYPE, "application/zip")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val uri = resolver.insert(collection, values)
+            ?: throw IOException("无法在下载目录创建文件，请检查存储空间")
+
+        try {
+            val output = resolver.openOutputStream(uri) ?: throw IOException("无法写入下载目录")
+            output.use { out -> src.inputStream().use { it.copyTo(out) } }
+        } catch (e: Exception) {
+            runCatching { resolver.delete(uri, null, null) }
+            throw IOException("写入下载目录失败：${e.message}", e)
+        }
+
+        values.clear()
+        values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+        resolver.update(uri, values, null, null)
+
+        return Result(
+            displayPath = "Download/$SUB_DIR/$fileName",
+            uri = uri,
+            sizeBytes = src.length()
+        )
+    }
+
+    /** Android 9 及以下：直接写公共下载目录。 */
+    private fun writeToLegacyDownloads(src: File, fileName: String): Result {
+        val downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        val dir = File(downloads, SUB_DIR)
+        if (!dir.exists() && !dir.mkdirs()) throw IOException("无法创建下载目录：${dir.absolutePath}")
+        val target = File(dir, fileName)
+        src.inputStream().use { input ->
+            FileOutputStream(target).use { output -> input.copyTo(output) }
+        }
+        return Result(displayPath = target.absolutePath, uri = null, sizeBytes = target.length())
+    }
+
+    private const val SUB_DIR = "WiFiInspect"
+}
