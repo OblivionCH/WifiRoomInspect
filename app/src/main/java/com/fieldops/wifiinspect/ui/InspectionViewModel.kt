@@ -10,6 +10,7 @@ import com.fieldops.wifiinspect.data.InspectionStore
 import com.fieldops.wifiinspect.data.NetProbe
 import com.fieldops.wifiinspect.data.ProbeStage
 import com.fieldops.wifiinspect.data.RoomInfo
+import com.fieldops.wifiinspect.data.RoomMetaStore
 import com.fieldops.wifiinspect.data.RoomRecord
 import com.fieldops.wifiinspect.data.RoomStatus
 import com.fieldops.wifiinspect.data.ShotRecord
@@ -40,6 +41,14 @@ data class InspectionUiState(
     /** 学校名，来自 classes.json 的根节点，会出现在归档截图的标题行里。 */
     val school: String = ClassRepository.DEFAULT_SCHOOL,
     val manifest: WeekManifest = WeekManifest.empty(""),
+    /**
+     * 班级 id → 该班应该连的 WiFi 名。
+     *
+     * 1.7.0 起从 `RoomRecord` 提到班级级（见 [RoomMetaStore]）：
+     * SSID 是班级的固有属性，跟哪一周、哪一天无关。放在周期记录里，
+     * 改成按天落盘后每天都会重写一遍，翻历史周还会读到那一周的旧值。
+     */
+    val ssidMap: Map<String, String> = emptyMap(),
     val busy: Boolean = false,
     val message: String? = null,
     val loadError: String? = null,
@@ -72,6 +81,9 @@ data class InspectionUiState(
 
     fun recordOf(room: RoomInfo): RoomRecord? = manifest.rooms[room.id]
 
+    /** 这个班应该连的 WiFi；没记过时为 null。 */
+    fun ssidOf(room: RoomInfo): String? = ssidMap[room.id]
+
     fun classesOf(grade: String): List<RoomInfo> = classes.filter { it.grade == grade }
 
     fun doneCountOf(grade: String): Int =
@@ -89,6 +101,7 @@ class InspectionViewModel(application: Application) : AndroidViewModel(applicati
 
     private val store = InspectionStore(application)
     private val classRepository = ClassRepository(application)
+    private val roomMeta = RoomMetaStore(application)
     private val wifiConnector = WifiConnector(application)
 
     private val _state = MutableStateFlow(InspectionUiState())
@@ -113,10 +126,12 @@ class InspectionViewModel(application: Application) : AndroidViewModel(applicati
                     val school = classRepository.schoolName()
                     val manifest = store.loadManifest(week)
                     val wifi = WifiStateHelper.read(getApplication())
-                    Loaded(classes, school, manifest, wifi)
+                    // 首次会顺手把老数据里散在各周 manifest 的 expectedSsid 搬过来
+                    val ssidMap = roomMeta.loadWithMigration(store)
+                    Loaded(classes, school, manifest, wifi, ssidMap)
                 }
             }
-            result.onSuccess { (classes, school, manifest, wifi) ->
+            result.onSuccess { (classes, school, manifest, wifi, ssidMap) ->
                 _state.update {
                     it.copy(
                         loading = false,
@@ -126,6 +141,7 @@ class InspectionViewModel(application: Application) : AndroidViewModel(applicati
                         school = school,
                         manifest = manifest,
                         wifi = mergeWifi(wifi),
+                        ssidMap = ssidMap,
                         linkedSsid = wifiConnector.connectedSsid()
                     )
                 }
@@ -239,17 +255,30 @@ class InspectionViewModel(application: Application) : AndroidViewModel(applicati
             }
 
             result.onSuccess { r ->
-                // 首次测速时把当时的 SSID 记成这个班的「期望 WiFi」。
-                // 只在为空时写：万一这次就是在错的班上测的，不能把正确值覆盖掉。
-                // 以连接回调里的为准 —— 那才是这次测速真正走的链路
-                val currentSsid = wifiConnector.connectedSsid() ?: _state.value.wifi.ssid
+                // 首次测速时把当时的 SSID 记成这个班的「应该连的 WiFi」。
+                //
+                // 1.7.0 起写进 RoomMetaStore（班级级），不再是周期记录的一部分 ——
+                // 否则按天落盘后每天都要重写一遍，翻历史周还会读到那一周的旧值。
+                //
+                // 仍然「只在没记过时写」：万一这次就是在错的班上测的，
+                // 不能把正确值覆盖掉，要改得靠 UI 上的「按当前重记」。
+                //
+                // 以连接回调里的 SSID 为准 —— 那才是这次测速真正走的链路
+                val observedSsid = wifiConnector.connectedSsid() ?: _state.value.wifi.ssid
+                val rememberedSsidMap = withContext(Dispatchers.IO) {
+                    if (observedSsid != null && _state.value.ssidMap[room.id] == null) {
+                        runCatching { roomMeta.setExpectedSsid(room.id, observedSsid) }.getOrNull()
+                    } else {
+                        null
+                    }
+                }
+
                 val manifest = withContext(Dispatchers.IO) {
                     runCatching {
                         store.updateRoom(week, room.id, room.grade) { rec ->
                             rec.copy(
                                 net = r.toSnapshot(),
-                                status = if (r.normal) RoomStatus.NORMAL.name else RoomStatus.ABNORMAL.name,
-                                expectedSsid = rec.expectedSsid ?: currentSsid
+                                status = if (r.normal) RoomStatus.NORMAL.name else RoomStatus.ABNORMAL.name
                             )
                         }
                     }.getOrNull()
@@ -260,6 +289,7 @@ class InspectionViewModel(application: Application) : AndroidViewModel(applicati
                         netRunning = false,
                         netStage = null,
                         manifest = manifest ?: it.manifest,
+                        ssidMap = rememberedSsidMap ?: it.ssidMap,
                         message = if (r.normal) "网络正常" else "网络异常：${r.verdictNote ?: "未知原因"}"
                     )
                 }
@@ -284,24 +314,22 @@ class InspectionViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     /**
-     * 把当前连着的 WiFi 记成这个班的期望值。
+     * 把当前连着的 WiFi 记成这个班的「应该连的 WiFi」。
      *
-     * 用于「第一次就测错了班」的情况：那次测试会把错的 SSID 写进期望值，
+     * 用于「第一次就测错了班」的情况：那次测试会把错的 SSID 写成期望值，
      * 之后每次进来都提示不一致。给一个显式的重记入口，比让用户清数据好。
      */
     fun rememberCurrentSsid(room: RoomInfo) {
-        val week = _state.value.week
         val ssid = wifiConnector.connectedSsid() ?: _state.value.wifi.ssid ?: return
+        val week = _state.value.week
         if (week.isEmpty()) return
         viewModelScope.launch {
-            val manifest = withContext(Dispatchers.IO) {
-                runCatching {
-                    store.updateRoom(week, room.id, room.grade) { it.copy(expectedSsid = ssid) }
-                }.getOrNull()
+            val map = withContext(Dispatchers.IO) {
+                runCatching { roomMeta.setExpectedSsid(room.id, ssid) }.getOrNull()
             }
             _state.update {
                 it.copy(
-                    manifest = manifest ?: it.manifest,
+                    ssidMap = map ?: it.ssidMap,
                     message = "已把「$ssid」记为本班 WiFi"
                 )
             }
@@ -334,7 +362,7 @@ class InspectionViewModel(application: Application) : AndroidViewModel(applicati
     // ---------------------------------------------------------------- WiFi 切换
 
     /**
-     * 连到本班的目标 WiFi（[RoomRecord.expectedSsid]）。
+     * 连到本班的目标 WiFi（[InspectionUiState.ssidOf]）。
      *
      * 走 [WifiConnector] 的 `WifiNetworkSpecifier`：一条只属于 App 的临时连接。
      * 系统会弹一次确认框（"「班级巡检」想要连接到 XXX"），用户点「连接」才建立 ——
@@ -345,7 +373,7 @@ class InspectionViewModel(application: Application) : AndroidViewModel(applicati
     fun connectRoomWifi(room: RoomInfo) {
         if (_state.value.wifiConnecting) return
 
-        val ssid = _state.value.recordOf(room)?.expectedSsid
+        val ssid = _state.value.ssidOf(room)
         if (ssid.isNullOrBlank()) {
             _state.update {
                 it.copy(message = "本班还没记过 WiFi。先用系统列表连一次并测速，之后就能一键连")
@@ -538,5 +566,6 @@ private data class Loaded(
     val classes: List<RoomInfo>,
     val school: String,
     val manifest: WeekManifest,
-    val wifi: WifiState
+    val wifi: WifiState,
+    val ssidMap: Map<String, String>
 )

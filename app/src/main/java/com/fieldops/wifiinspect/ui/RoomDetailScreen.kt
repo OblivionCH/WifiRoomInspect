@@ -276,7 +276,7 @@ fun RoomDetailScreen(
                 NetworkCard(
                     wifi = state.wifi,
                     testApp = testApp,
-                    expectedSsid = record?.expectedSsid,
+                    expectedSsid = state.ssidOf(room),
                     onOpenWifi = openWifiList,
                     onOpenTestApp = openTestApp,
                     onChangeApp = { showAppPicker = true },

@@ -126,12 +126,17 @@ data class RoomRecord(
     val shots: List<ShotRecord> = emptyList(),
     val net: NetSnapshot? = null,
     /**
-     * 这个班**应该**连的 WiFi 名字。
+     * **已废弃：只读兼容，不要再写。** 见 [RoomMetaStore]。
      *
-     * 每个班的 SSID 是固定的，所以首次测速时把当时的 SSID 记下来，
-     * 以后进这个班就能比对：当前连的不是它，说明走错班或者连错了 AP。
-     * 只在为空时写入，不覆盖 —— 否则在错误的 WiFi 上测一次，
-     * 期望值就被污染成错的了。要改得靠 UI 上的「按当前 WiFi 重记」。
+     * 1.6.0~1.6.2 把「这个班该连的 WiFi」存在这里，当时只有「周」一维看不出问题。
+     * 1.7.0 起存储改成按天落盘，同一个班每天都是新记录，周期级的 SSID 会错位
+     * （每天重写一遍、翻历史周读到那一周的旧值）。
+     *
+     * 现在挪到了 `files/inspection/room-meta.json`（班级级）。这个字段只留给
+     * [RoomMetaStore.loadWithMigration] 把老数据搬过去，之后一律为 null。
+     *
+     * 没有标 `@Deprecated`：那会给 fromJson / toJson / 迁移读取都刷一遍警告，
+     * 把真正的编译错误盖掉。靠这段注释和「没有写入点」来约束。
      */
     val expectedSsid: String? = null
 ) {

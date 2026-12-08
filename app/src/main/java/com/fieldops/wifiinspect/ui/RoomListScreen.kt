@@ -364,6 +364,7 @@ private fun ClassGrid(
                 ClassTile(
                     room = room,
                     record = state.manifest.rooms[room.id],
+                    expectedSsid = state.ssidOf(room),
                     currentSsid = state.wifi.ssid,
                     manageMode = manageMode,
                     onClick = { onRoomClick(room) },
@@ -464,6 +465,7 @@ private fun GradeHeader(grade: String, done: Int, total: Int, onAdd: () -> Unit)
 private fun ClassTile(
     room: RoomInfo,
     record: RoomRecord?,
+    expectedSsid: String?,
     currentSsid: String?,
     manageMode: Boolean,
     onClick: () -> Unit,
@@ -492,8 +494,8 @@ private fun ClassTile(
     }
 
     // 副标题优先显示这个班的 WiFi 名 —— 站在教室门口就能核对"我连的是不是这个班"，
-    // 不用点进去才知道。没有记录（还没测过）就退回状态文字
-    val expectedSsid = record?.expectedSsid
+    // 不用点进去才知道。没有记录（还没测过）就退回状态文字。
+    // 1.7.0 起来自 ssidMap（班级级），不再是周期记录里的字段
     val ssidMatched = expectedSsid != null && currentSsid?.equals(expectedSsid, ignoreCase = true) == true
 
     val statusText = when {

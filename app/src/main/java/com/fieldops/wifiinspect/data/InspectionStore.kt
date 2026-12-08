@@ -32,6 +32,21 @@ class InspectionStore(private val context: Context) {
 
     fun weekDir(week: String): File = File(File(rootDir, "weeks"), week)
 
+    /**
+     * 磁盘上已有的所有周目录名，升序不可靠（调用方自己排）。
+     *
+     * 给 [RoomMetaStore.loadWithMigration] 用：老数据的 `expectedSsid` 散在各周
+     * 的 manifest 里，迁移时得先知道有哪些周。顺带也给以后「历史周期列表」用。
+     */
+    fun existingWeeks(): List<String> {
+        val dir = File(rootDir, "weeks")
+        if (!dir.isDirectory) return emptyList()
+        return dir.listFiles()
+            ?.filter { it.isDirectory }
+            ?.map { it.name }
+            ?: emptyList()
+    }
+
     fun manifestFile(week: String): File = File(weekDir(week), "manifest.json")
 
     fun classDir(week: String, id: String): File = File(weekDir(week), sanitize(id))
@@ -267,7 +282,8 @@ class InspectionStore(private val context: Context) {
     }
 
     companion object {
-        private const val ROOT_DIR_NAME = "inspection"
+        /** 数据根目录名。RoomMetaStore 也落在它下面，所以不私有。 */
+        const val ROOT_DIR_NAME = "inspection"
         private const val BUFFER_SIZE = 64 * 1024
         private val KNOWN_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp", "gif", "heic")
     }

@@ -62,7 +62,7 @@ internal fun WifiPickerSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scheme = MaterialTheme.colorScheme
 
-    val expected = state.recordOf(room)?.expectedSsid
+    val expected = state.ssidOf(room)
     val current = state.wifi.ssid
     val linked = state.linkedSsid
     val connecting = state.wifiConnecting
