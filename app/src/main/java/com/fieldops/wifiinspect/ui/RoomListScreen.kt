@@ -516,6 +516,9 @@ private fun FeishuBar(state: InspectionUiState, onClick: () -> Unit) {
         state.feishuBusy -> state.feishuStage ?: "正在同步…"
         state.feishuError != null -> "飞书 · ${state.feishuError}"
         !state.feishuReady -> "飞书 · 未连接，点此设置"
+        // 没设开学日期时，队列能记下来但没法定位"第几周那一行"——
+        // 不把这句话说出来，用户看到"已连接"却一直接收不到数据，只能猜
+        state.termAnchor == null -> "飞书 · 先设开学日期，否则算不出周号"
         state.feishuPending > 0 -> "飞书 · 待同步 ${state.feishuPending} 条"
         state.feishuLastSyncAt > 0 -> "飞书 · 已同步 ${feishuTime(state.feishuLastSyncAt)}"
         else -> "飞书 · 已连接"

@@ -73,9 +73,18 @@ data class FeishuField(
  * 否则最需要上报的那一周恰恰同步不了。所以这里先走系统默认网络，
  * 失败再换一条已验证能上网的链路（通常是流量）。
  */
-class FeishuClient(private val context: Context? = null) {
+class FeishuClient(
+    private val context: Context? = null,
+    /**
+     * 接口根地址。**只给单测用**：指向本机起的假飞书服务器，
+     * 好让"补列 → 找行 → 建/改"这条链路能在 JVM 上真跑一遍。
+     *
+     * 生产调用永远不传这个参数（走官方域名）。
+     */
+    private val baseUrl: String = DEFAULT_BASE
+) {
 
-    private val base = "https://open.feishu.cn"
+    private val base = baseUrl
 
     // ---------------------------------------------------------------- 凭证
 
@@ -388,10 +397,15 @@ class FeishuClient(private val context: Context? = null) {
             // WrongFieldId / 字段不存在 / 字段名重复
             1254009, 1254010, 1254046 -> FeishuException.Kind.STRUCTURE
             99991400 -> FeishuException.Kind.RATE_LIMIT
-            else -> if (httpCode == 403) {
-                FeishuException.Kind.PERMISSION
-            } else {
-                FeishuException.Kind.UNKNOWN
+            // 兜底必须参考 HTTP 状态：飞书 5xx 的响应体里**也**带 code，
+            // 如果只看 code 就会归到 UNKNOWN，而 UNKNOWN 不重试 ——
+            // 明明是一条"等两秒就好了"的失败，却被当成"别再试了"
+            else -> when {
+                httpCode >= 500 -> FeishuException.Kind.SERVER
+                httpCode == 401 -> FeishuException.Kind.AUTH
+                httpCode == 403 -> FeishuException.Kind.PERMISSION
+                httpCode == 429 -> FeishuException.Kind.RATE_LIMIT
+                else -> FeishuException.Kind.UNKNOWN
             }
         }
         val text = when (kind) {
@@ -410,6 +424,7 @@ class FeishuClient(private val context: Context? = null) {
     }
 
     companion object {
+        private const val DEFAULT_BASE = "https://open.feishu.cn"
         private const val CONNECT_TIMEOUT_MS = 10_000
         private const val READ_TIMEOUT_MS = 20_000
     }

@@ -320,4 +320,32 @@ class FeishuSheetTest {
         assertFalse(fields.containsKey(FeishuSheet.COL_SYNCED_AT))
         assertFalse(fields.containsKey(FeishuSheet.COL_DONE))
     }
+
+    // ---------------------------------------------------------------- 落盘往返
+
+    @Test
+    fun `存下来的 ssid 读回来还能判串网`() {
+        // 1.11.0 加 `NetSnapshot.ssid` 时最容易漏的一环：字段加了、读写了，
+        // 但测速那一刻没往里写 —— 于是它永远是 null，串网在飞书里永远判不出来，
+        // 而且不报任何错。这条用例把"写端"和"读端"一起钉住。
+        val original = NetSnapshot(
+            latencyMs = 30,
+            downMbps = 20.0,
+            online = true,
+            normal = true,
+            testedAt = 1L,
+            rssi = -62,
+            ssid = "HYZ-2503"
+        )
+        val restored = NetSnapshot.fromJson(original.toJson())
+        assertEquals("HYZ-2503", restored?.ssid)
+        assertEquals(-62, restored?.rssi)
+
+        val record = RoomRecord(grade = "高一", id = "G1-01", net = restored, shots = listOf(shot()))
+        assertEquals(RoomVerdict.SSID_MISMATCH, FeishuSheet.verdictOf(record, "HYZ-2501"))
+        assertEquals(
+            "🔶 串网 · 实测HYZ-2503≠HYZ-2501",
+            FeishuSheet.cellText(RoomVerdict.SSID_MISMATCH, record, "HYZ-2501")
+        )
+    }
 }

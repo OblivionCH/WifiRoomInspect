@@ -2,6 +2,8 @@ package com.fieldops.wifiinspect.ui
 
 import android.app.Application
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
@@ -215,6 +217,8 @@ class InspectionViewModel(
     private val roomMeta = RoomMetaStore(inspectionDir)
     private val termCalendar = TermCalendar(inspectionDir)
     private val wifiConnector = WifiConnector(application)
+    private val connectivity: ConnectivityManager? =
+        runCatching { application.getSystemService(ConnectivityManager::class.java) }.getOrNull()
 
     // ---------------------------------------------------------------- 飞书
 
@@ -251,8 +255,28 @@ class InspectionViewModel(
 
     private var netJob: Job? = null
 
+    /**
+     * 网络一恢复就补写队列。
+     *
+     * 这才是"断网也能干活"真正闭环的地方：教室 AP 不通、手机流量也没开的时候归档，
+     * 队列里躺着一条；走出教学楼连上网，系统回调把这条推出去 —— 用户不需要
+     * 记得"回办公室点一下同步"。
+     *
+     * 用 `registerDefaultNetworkCallback` 而不是监听 WiFi 状态：这里关心的不是
+     * "连的是哪张网"，而是"能不能出去"。
+     */
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            val current = _state.value
+            if (current.feishuReady && current.feishuPending > 0 && !current.feishuBusy) {
+                flushFeishu(auto = true)
+            }
+        }
+    }
+
     init {
         reload()
+        runCatching { connectivity?.registerDefaultNetworkCallback(networkCallback) }
     }
 
     fun reload() {
@@ -701,7 +725,10 @@ class InspectionViewModel(
                     val snap = runCatching {
                         store.updateRoom(today, room.id, room.grade) { rec ->
                             rec.copy(
-                                net = r.toSnapshot().copy(rssi = observedRssi),
+                                // ssid 必须在这里落下：飞书格子里的「串网 · 实测X≠Y」
+                                // 靠的就是它。漏写的话字段永远是 null，
+                                // 串网在表里永远判不出来，而且不报任何错
+                                net = r.toSnapshot().copy(rssi = observedRssi, ssid = observedSsid),
                                 status = if (r.normal) RoomStatus.NORMAL.name else RoomStatus.ABNORMAL.name,
                                 // 能测出结果就说明连得上 AP，「无信号」这个人工标记
                                 // 必须自动撤掉 —— 留着会盖过刚测出来的真实结论
@@ -1089,6 +1116,11 @@ class InspectionViewModel(
                     feishuLink = snapshot.link
                 )
             }
+            // 上次在教室没网、留在队列里的那几条，一进页面就补写。
+            // 不做这一步的话，「联网自动补」实际不成立 —— 只有再归档一次才会触发
+            if (snapshot.ready && snapshot.pending > 0 && !_state.value.feishuBusy) {
+                flushFeishu(auto = true)
+            }
         }
     }
 
@@ -1322,6 +1354,8 @@ class InspectionViewModel(
      */
     override fun onCleared() {
         wifiConnector.disconnect()
+        // 不注销的话，切学校后旧 VM 还挂着回调，会在新 VM 之外又触发一次同步
+        runCatching { connectivity?.unregisterNetworkCallback(networkCallback) }
         super.onCleared()
     }
 

@@ -87,21 +87,23 @@ class FeishuSync(
     /** 把队列里的脏周全写一遍。调用方负责放到 IO 线程上。 */
     @Synchronized
     fun flush(onStage: ((String) -> Unit)? = null): Report {
-        val credentials = config.credentials()
-            ?: return fail("还没填飞书应用的 App ID / App Secret")
-        val binding = config.bindingOf(schoolId)
-            ?: return fail("还没绑定多维表格，先把表格链接粘进来")
-
+        // 先取周号再查配置：中途放弃时才知道"是哪几周没写成功"。
+        // 反过来的话报告里 failed 是空的、error 却有内容，两个字段自相矛盾
         val weeks = queue.pendingWeeks()
         if (weeks.isEmpty()) {
             return Report(pending = 0)
         }
 
+        val credentials = config.credentials()
+            ?: return fail("还没填飞书应用的 App ID / App Secret", weeks)
+        val binding = config.bindingOf(schoolId)
+            ?: return fail("还没绑定多维表格，先把表格链接粘进来", weeks)
+
         val token = try {
             onStage?.invoke("正在获取访问凭证…")
             tokenOf(credentials)
         } catch (e: FeishuException) {
-            return fail(e.message ?: "获取访问凭证失败")
+            return fail(e.message ?: "获取访问凭证失败", weeks)
         }
 
         val synced = ArrayList<Int>(weeks.size)
@@ -222,8 +224,9 @@ class FeishuSync(
 
     // ---------------------------------------------------------------- 内部
 
-    private fun fail(message: String): Report =
-        Report(pending = queue.pendingCount(), error = message)
+    /** [weeks] 是这次没能写成功的周。同步失败时"哪几周没写"必须记下来，否则报告自相矛盾。 */
+    private fun fail(message: String, weeks: List<Int> = emptyList()): Report =
+        Report(failed = weeks, pending = queue.pendingCount(), error = message)
 
     /** 本地 token 够用就不联网；不够就换一个并落盘。 */
     private fun tokenOf(credentials: FeishuCredentials): String {
