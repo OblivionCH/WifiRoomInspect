@@ -39,7 +39,14 @@ class FeishuSync(
         /** 第一条错误的原因，直接弹给用户看。 */
         val error: String? = null,
         /** 补建了哪些列，用来在设置页说一句"已自动补 2 列"。 */
-        val createdColumns: List<String> = emptyList()
+        val createdColumns: List<String> = emptyList(),
+        /**
+         * 因为「教学周设置变过」而丢弃的周。
+         *
+         * 丢弃不是失败：那一周的数据属于**另一个学期的第 N 周**，写进去就是错的。
+         * 单列出来是为了能告诉用户"丢了什么、为什么" —— 静默丢数据比报错更糟。
+         */
+        val dropped: List<Int> = emptyList()
     ) {
         val ok: Boolean get() = error == null && failed.isEmpty()
     }
@@ -108,6 +115,7 @@ class FeishuSync(
 
         val synced = ArrayList<Int>(weeks.size)
         val failed = ArrayList<Int>()
+        val dropped = ArrayList<Int>()
         var firstError: String? = null
         var columns: Columns? = null
         val created = ArrayList<String>()
@@ -117,6 +125,18 @@ class FeishuSync(
             if (input == null) {
                 failed += week
                 if (firstError == null) firstError = "读不到第 $week 周的数据（教学周设置或数据目录可能变了）"
+                continue
+            }
+            // 入队时的周一和现在算出来的不一致，说明中途改过教学周锚点（或者换了学期）。
+            // 同一个「第 15 周」已经指向另一周了，照写就是往错行写数据
+            val recordedMonday = queue.itemsOf(week)
+                .lastOrNull { it.mondayKey.isNotEmpty() }?.mondayKey
+            if (recordedMonday != null && recordedMonday != input.monday.toString()) {
+                // 只从队列里剔掉，**不动任何数据**：这一周的房间记录还在本地，
+                // 老师核对教学周后重新归档一次就能补上。写进表现在反而是错的 ——
+                // 那一行的日期范围会和实际采集的那天对不上
+                queue.removeWeek(week)
+                dropped += week
                 continue
             }
             try {
@@ -139,12 +159,20 @@ class FeishuSync(
         }
 
         if (synced.isNotEmpty()) config.saveLastSyncAt(System.currentTimeMillis())
+        // 丢弃不是失败，所以只在**同时还有真失败**时顺带提一句，
+        // 免得报表里写「权限不足」，用户完全看不到还有两周期被跳过
+        val dropNote = if (dropped.isEmpty()) {
+            null
+        } else {
+            "第 ${dropped.sorted().joinToString("、")} 周因为教学周设置变过被跳过（没写进表）"
+        }
         return Report(
             synced = synced,
             failed = failed,
             pending = queue.pendingCount(),
-            error = if (failed.isEmpty()) null else firstError,
-            createdColumns = created
+            error = if (failed.isEmpty()) null else listOfNotNull(firstError, dropNote).joinToString("；"),
+            createdColumns = created,
+            dropped = dropped
         )
     }
 

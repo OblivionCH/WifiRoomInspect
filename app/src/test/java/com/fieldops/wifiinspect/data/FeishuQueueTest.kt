@@ -122,6 +122,53 @@ class FeishuQueueTest {
         assertEquals(0, queue.pendingCount())
     }
 
+    // ------------------------------------------------------------ 入队时的日期
+
+    @Test
+    fun `入队时记下的周一会跟着落盘`() {
+        queue.append(15, "G1-01", 100L, mondayKey = "2026-12-07")
+        // 关键：换实例读回来还在。只存内存的话，杀一次进程就失去校验依据，
+        // 那条待同步会静静写进隔壁那行
+        val reopened = FeishuQueue(FeishuQueue.fileOf(dir))
+        assertEquals("2026-12-07", reopened.itemsOf(15).single().mondayKey)
+    }
+
+    @Test
+    fun `同一个班再来一次时新日期覆盖旧日期`() {
+        // 老师把「这周其实是第 16 周」改回来了，这个班的第 15 周重新归档 ——
+        // 队列里那一条要跟着更新成新的那一周，否则永远对不上号
+        queue.append(15, "G1-01", 100L, mondayKey = "2026-12-14")
+        queue.append(15, "G1-01", 200L, mondayKey = "2026-12-07")
+        assertEquals("2026-12-07", queue.itemsOf(15).single().mondayKey)
+    }
+
+    @Test
+    fun `后写的没带日期时不许把已知日期冲成空`() {
+        // 有的调用点（比如重放旧数据）算不出周一，会传空串。空串覆盖过去，
+        // 这条记录就再也校验不了了，等于白记
+        queue.append(15, "G1-01", 100L, mondayKey = "2026-12-07")
+        queue.append(15, "G1-01", 200L)
+        assertEquals("2026-12-07", queue.itemsOf(15).single().mondayKey)
+    }
+
+    @Test
+    fun `老版本留下的记录读出来是空日期`() {
+        // 1.10.x 写的队列没有 monday 字段。读成空串 = 不做日期校验，不能读崩
+        val file = FeishuQueue.fileOf(dir)
+        file.writeText(
+            """{"schemaVersion":1,"items":[{"week":15,"id":"G1-01","at":1}]}""",
+            Charsets.UTF_8
+        )
+        assertEquals("", queue.itemsOf(15).single().mondayKey)
+    }
+
+    @Test
+    fun `没有日期时不写这个字段`() {
+        // 空串照写会让文件里多一堆 "monday":""，而且没法区分"没记"和"记了空"
+        queue.append(15, "G1-01", 100L)
+        assertTrue(!FeishuQueue.fileOf(dir).readText(Charsets.UTF_8).contains("monday"))
+    }
+
     // ---------------------------------------------------------------- 行缓存
 
     @Test

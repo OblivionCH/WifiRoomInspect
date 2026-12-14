@@ -235,6 +235,73 @@ class FeishuSyncTest {
         assertEquals(1, fake.requestsTo("/batch_create").size)
     }
 
+    // ---------------------------------------------------------------- 跨学期
+
+    @Test
+    fun `教学周锚点改过之后不往旧的那一周写`() {
+        // 现场顺序：老师按旧锚点（第15周=12-14）归档 → 发现锚点填错了 → 改成 12-07。
+        // 队列里那条"第15周待同步"记的日期是 12-14，和现在算出来的 12-07 对不上，
+        // 说明它采的是另一周的数据。写进表现在反而错：日期范围会和实际那天不符
+        queue.append(15, "G1-01", mondayKey = "2026-12-14")
+
+        val report = sync.flush()
+
+        assertEquals(listOf(15), report.dropped)
+        assertTrue(report.synced.isEmpty())
+        assertEquals(0, queue.pendingCount())
+        // 一格都不许写
+        assertTrue(fake.requestsTo("/batch_create").isEmpty())
+        assertTrue(fake.requestsTo("/batch_update").isEmpty())
+        assertTrue(fake.records.isEmpty())
+        // 这不是错误：网络通、权限够、表也没坏。做成红色报错会让人去查网络
+        assertNull(report.error)
+        assertTrue(report.ok)
+    }
+
+    @Test
+    fun `锚点对得上的那一周照常写`() {
+        // 只有对不上号的才丢，别把整次同步连坐掉
+        queue.append(15, "G1-01", mondayKey = "2026-12-13") // 对不上
+        queue.append(16, "G1-01", mondayKey = monday.plusWeeks(1).toString()) // 对得上
+
+        val report = sync.flush()
+
+        assertEquals(listOf(15), report.dropped)
+        assertEquals(listOf(16), report.synced)
+        assertEquals(1, fake.records.size)
+        assertEquals(0, queue.pendingCount())
+        assertEquals("第16周", createdFields().getString(fieldId(FeishuSheet.COL_WEEK)))
+    }
+
+    @Test
+    fun `老队列记录没有日期时照写不误`() {
+        // 1.10.x 留下的队列没有日期可比，只能信它。宁可写也不静默丢
+        queue.append(15, "G1-01")
+
+        val report = sync.flush()
+
+        assertEquals(listOf(15), report.synced)
+        assertTrue(report.dropped.isEmpty())
+        assertEquals(1, fake.records.size)
+    }
+
+    @Test
+    fun `又有跳过又有读不到时两件事都要说出来`() {
+        // 只报「读不到」的话，用户完全不知道还有一周期被悄悄跳过了
+        queue.append(15, "G1-01", mondayKey = "2026-12-14")
+        queue.append(UNREACHABLE_WEEK, "G1-01")
+
+        val report = sync.flush()
+
+        assertEquals(listOf(15), report.dropped)
+        assertEquals(listOf(UNREACHABLE_WEEK), report.failed)
+        assertTrue(report.error!!.contains("读不到"))
+        assertTrue(report.error!!.contains("第 15 周"))
+        // 读不到那条还留着等下次；被跳过的那条已经清了
+        assertEquals(1, queue.pendingCount())
+        assertEquals(listOf(UNREACHABLE_WEEK), queue.pendingWeeks())
+    }
+
     // ---------------------------------------------------------------- 失败时不许丢
 
     @Test

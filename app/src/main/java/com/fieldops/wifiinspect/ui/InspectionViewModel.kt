@@ -47,6 +47,7 @@ import com.fieldops.wifiinspect.data.WifiConnector
 import com.fieldops.wifiinspect.data.WifiState
 import com.fieldops.wifiinspect.data.WifiStateHelper
 import com.fieldops.wifiinspect.data.ZipExporter
+import com.fieldops.wifiinspect.util.FlushGuard
 import com.fieldops.wifiinspect.util.WeekUtil
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -254,6 +255,9 @@ class InspectionViewModel(
     val liveSpeed: StateFlow<Double> = _liveSpeed.asStateFlow()
 
     private var netJob: Job? = null
+
+    /** 保证同一时刻只有一次飞书同步在跑。见 [flushFeishu] 的说明。 */
+    private val flushGuard = FlushGuard()
 
     /**
      * 网络一恢复就补写队列。
@@ -1083,9 +1087,15 @@ class InspectionViewModel(
         // 教学周没设置就定位不到表里那一行。静默跳过 —— 这是"还没配置"，
         // 不是错误，不该弹提示打断正在巡检的人
         val weekNo = _state.value.termWeekNo ?: return
+        // 把"当时那一周是哪几天"一起记下来。老师事后校正教学周（"这周其实是第 16 周"）时，
+        // 队列里这条会因此**对不上号**，同步层据此丢弃它而不是往隔壁那行写
+        val mondayKey = _state.value.termAnchor
+            ?.let { TermWeek.mondayOf(it, weekNo) }
+            ?.toString()
+            .orEmpty()
         viewModelScope.launch {
             val items = withContext(Dispatchers.IO) {
-                runCatching { feishuQueue.append(weekNo, roomId) }.getOrNull()
+                runCatching { feishuQueue.append(weekNo, roomId, mondayKey = mondayKey) }.getOrNull()
             } ?: return@launch
             _state.update { it.copy(feishuPending = items.size) }
             if (_state.value.feishuReady) flushFeishu(auto = true)
@@ -1202,49 +1212,81 @@ class InspectionViewModel(
      * 否则在走廊里边走边归档，每没网失败一次就弹一次，人就不看提示了。
      */
     fun flushFeishu(auto: Boolean = false) {
-        if (_state.value.feishuBusy) return
+        // 三个触发源（归档后、网络恢复、进页面补写）可能同时到，`feishuBusy`
+        // 的"检查"和"置位"之间有竞态，两边都读到 false 就会并发跑两次 flush。
+        // 用一把锁把这一段做成原子的：拿不到就说明已经有人在同步了
+        if (!flushGuard.tryAcquire()) return
         if (!_state.value.feishuReady) {
+            flushGuard.release()
             if (!auto) {
                 _state.update { it.copy(feishuError = "还没配置飞书：先把 App ID / Secret / 表格链接填上") }
             }
             return
         }
         viewModelScope.launch {
-            _state.update { it.copy(feishuBusy = true, feishuStage = "正在同步…", feishuError = null) }
-            val report = withContext(Dispatchers.IO) {
-                runCatching {
-                    feishuSync.flush { stage ->
-                        _state.update { it.copy(feishuStage = stage) }
+            // finally 放锁：ViewModel 被销毁时协程会被取消，
+            // 只在正常路径放锁的话这把锁会一直占着，界面看起来像"永远在同步"
+            try {
+                _state.update { it.copy(feishuBusy = true, feishuStage = "正在同步…", feishuError = null) }
+                val report = withContext(Dispatchers.IO) {
+                    runCatching {
+                        feishuSync.flush { stage ->
+                            _state.update { it.copy(feishuStage = stage) }
+                        }
+                    }.getOrElse {
+                        FeishuSync.Report(pending = feishuQueue.pendingCount(), error = it.message ?: "同步失败")
                     }
-                }.getOrElse {
-                    FeishuSync.Report(pending = feishuQueue.pendingCount(), error = it.message ?: "同步失败")
                 }
-            }
-            val latestSync = withContext(Dispatchers.IO) { feishuPrefs.lastSyncAt() }
-            _state.update {
-                it.copy(
-                    feishuBusy = false,
-                    feishuStage = null,
-                    feishuPending = report.pending,
-                    feishuLastSyncAt = latestSync,
-                    feishuError = report.error,
-                    feishuReport = if (report.ok) syncSummary(report) else it.feishuReport,
-                    message = if (!auto && report.synced.isNotEmpty()) syncSummary(report) else it.message
-                )
+                val latestSync = withContext(Dispatchers.IO) { feishuPrefs.lastSyncAt() }
+                _state.update {
+                    it.copy(
+                        feishuBusy = false,
+                        feishuStage = null,
+                        feishuPending = report.pending,
+                        feishuLastSyncAt = latestSync,
+                        // 真失败优先；只有"跳过某几周"时也要在这一行说出原因，
+                        // 否则界面上只会显示"已同步"，用户以为全写进去了
+                        feishuError = report.error ?: dropNoteOf(report),
+                        feishuReport = if (report.ok) syncSummary(report) else it.feishuReport,
+                        message = if (!auto && (report.synced.isNotEmpty() || report.dropped.isNotEmpty())) {
+                            syncSummary(report)
+                        } else {
+                            it.message
+                        }
+                    )
+                }
+            } finally {
+                flushGuard.release()
             }
         }
     }
 
     private fun syncSummary(report: FeishuSync.Report): String {
-        if (report.synced.isEmpty()) return "飞书已是最新"
+        val drop = dropNoteOf(report)
+        if (report.synced.isEmpty()) return drop ?: "飞书已是最新"
         val weeks = report.synced.sorted().joinToString("、") { "第${it}周" }
         val columns = if (report.createdColumns.isEmpty()) {
             ""
         } else {
             "，补了 ${report.createdColumns.size} 列"
         }
-        return "已同步 $weeks$columns"
+        return "已同步 $weeks$columns" + if (drop == null) "" else "；$drop"
     }
+
+    /**
+     * 「有几周因为教学周设置变过而被跳过」这一句。
+     *
+     * 单列出来是因为它**不是失败**：网络通、权限够、表也没坏，只是那几周的
+     * 待同步项属于另一个学期的「第 N 周」。写成错误会让人去查网络，
+     * 而真正的动作是「核对教学周，然后重新归档一次」。
+     */
+    private fun dropNoteOf(report: FeishuSync.Report): String? =
+        if (report.dropped.isEmpty()) {
+            null
+        } else {
+            "第 ${report.dropped.sorted().joinToString("、")} 周没写进飞书：教学周设置变过，" +
+                "这几周的数据已不是现在的「第 N 周」，核对后重新归档即可补上"
+        }
 
     /** 预建整学期的周行。已经存在的那几行不动格子。 */
     fun initFeishuWeeks() {
@@ -1388,7 +1430,8 @@ private data class Loaded(
     val termAnchor: TermAnchor?
 )
 
-/** 飞书的配置 + 队列状态，一次 IO 读回来。 */
+/**
+ * 飞书的配置 + 队列状态，一次 IO 读回来。 */
 private data class FeishuSnapshot(
     val ready: Boolean,
     val pending: Int,

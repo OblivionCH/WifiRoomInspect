@@ -23,8 +23,24 @@ import java.io.File
  */
 class FeishuQueue(private val file: File) {
 
-    /** 一条待同步记录。[at] 只用于排序和「最老的一条等了多久」，不参与判定。 */
-    data class Item(val weekNo: Int, val classId: String, val at: Long)
+    /**
+     * 一条待同步记录。
+     *
+     * [at] 只用于排序和「最老的一条等了多久」，不参与判定。
+     *
+     * [mondayKey] 是**入队时**那一周的周一（`2026-12-07`）。存它是因为队列里只有
+     * 教学周号 —— 而"第 15 周是哪几天"是**可以变的**：老师发现"这周其实是第 16 周"
+     * 然后校正锚点，同一个「第 15 周」就落到了上一周。不存日期的话，队列里那条
+     * 待同步会被写进**另一周**那一行，而且完全没有痕迹。
+     *
+     * 空串表示这条是 1.10.x 之前留下的老记录（那时还没这个字段），不做日期校验。
+     */
+    data class Item(
+        val weekNo: Int,
+        val classId: String,
+        val at: Long,
+        val mondayKey: String = ""
+    )
 
     /**
      * 入队，返回**入队后的全量**。
@@ -33,7 +49,12 @@ class FeishuQueue(private val file: File) {
      * 不用再读一次盘 —— 再读一次就可能读到别的线程刚写的东西，前后矛盾。
      */
     @Synchronized
-    fun append(weekNo: Int, classId: String, at: Long = System.currentTimeMillis()): List<Item> {
+    fun append(
+        weekNo: Int,
+        classId: String,
+        at: Long = System.currentTimeMillis(),
+        mondayKey: String = ""
+    ): List<Item> {
         // 教学周没设置（weekNo < 1）或班级 id 为空，说明调用链上游有问题。
         // 这里静默忽略而不是抛异常：归档已经成功了，不该为了同步把主流程炸掉
         if (weekNo < 1 || classId.isBlank()) return load()
@@ -41,9 +62,14 @@ class FeishuQueue(private val file: File) {
         val items = load().toMutableList()
         val index = items.indexOfFirst { it.weekNo == weekNo && it.classId == classId }
         if (index >= 0) {
-            items[index] = items[index].copy(at = maxOf(items[index].at, at))
+            val old = items[index]
+            items[index] = old.copy(
+                at = maxOf(old.at, at),
+                // 后写的日期优先，但不许把已知日期冲成空
+                mondayKey = mondayKey.ifEmpty { old.mondayKey }
+            )
         } else {
-            items += Item(weekNo, classId, at)
+            items += Item(weekNo, classId, at, mondayKey)
         }
         val trimmed = if (items.size > MAX_ITEMS) {
             items.sortedBy { it.at }.takeLast(MAX_ITEMS)
@@ -92,7 +118,7 @@ class FeishuQueue(private val file: File) {
             // 读的时候就把坏行丢掉：一条 week=0 的记录会让 flush 永远写不成功，
             // 卡在队列里，界面上「待同步 1 条」永远不清零
             if (week >= 1 && id.isNotEmpty()) {
-                list += Item(week, id, json.optLong("at", 0L))
+                list += Item(week, id, json.optLong("at", 0L), json.optString("monday").trim())
             }
         }
         return list
@@ -106,6 +132,7 @@ class FeishuQueue(private val file: File) {
                     put("week", item.weekNo)
                     put("id", item.classId)
                     put("at", item.at)
+                    if (item.mondayKey.isNotEmpty()) put("monday", item.mondayKey)
                 }
             )
         }
