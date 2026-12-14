@@ -77,6 +77,9 @@ import com.fieldops.wifiinspect.data.ClassMigration
 import com.fieldops.wifiinspect.data.GradeRules
 import com.fieldops.wifiinspect.data.RoomInfo
 import com.fieldops.wifiinspect.data.RoomRecord
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * 班级列表页：按年级（高一/高二/高三）分组、一行四个长方形格子平铺。
@@ -105,7 +108,9 @@ fun RoomListScreen(
     onApplyCodes: () -> Unit,
     onDismissCodes: () -> Unit,
     /** 点标题上的校名（▾）—— 切换学校 / 管理学校都从这个弹层走。 */
-    onOpenSchoolPicker: () -> Unit
+    onOpenSchoolPicker: () -> Unit,
+    /** 点头部那条飞书状态行 —— 配置 / 立即同步 / 初始化周行。 */
+    onOpenFeishu: () -> Unit
 ) {
     val context = LocalContext.current
 
@@ -172,7 +177,8 @@ fun RoomListScreen(
                 onPostStatus = onPostStatus,
                 onOpenCalendar = onOpenCalendar,
                 onBackToCurrentWeek = onBackToCurrentWeek,
-                onOpenSchoolPicker = onOpenSchoolPicker
+                onOpenSchoolPicker = onOpenSchoolPicker,
+                onOpenFeishu = onOpenFeishu
             )
 
             when {
@@ -290,7 +296,8 @@ private fun ListHeader(
     onPostStatus: () -> Unit,
     onOpenCalendar: () -> Unit,
     onBackToCurrentWeek: () -> Unit,
-    onOpenSchoolPicker: () -> Unit
+    onOpenSchoolPicker: () -> Unit,
+    onOpenFeishu: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
     val done = state.doneCount
@@ -487,8 +494,60 @@ private fun ListHeader(
                 style = MaterialTheme.typography.labelSmall
             )
         }
+
+        Spacer(Modifier.height(9.dp))
+        FeishuBar(state = state, onClick = onOpenFeishu)
     }
 }
+
+/**
+ * 头部最下面那条飞书状态行。
+ *
+ * 为什么放在**每一屏都在**的位置，而不是藏进设置页：同步这件事失败了是静默的 ——
+ * 归档照样成功、格子照样变绿，只有飞书里少一格。把它做成一个一直可见、
+ * 随时能点开的状态，是唯一能让"表没同步"被发现的机制。
+ *
+ * 未配置时也显示（一行小字，不占地方）：不显示的话，用户永远不知道有这个功能。
+ */
+@Composable
+private fun FeishuBar(state: InspectionUiState, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val text = when {
+        state.feishuBusy -> state.feishuStage ?: "正在同步…"
+        state.feishuError != null -> "飞书 · ${state.feishuError}"
+        !state.feishuReady -> "飞书 · 未连接，点此设置"
+        state.feishuPending > 0 -> "飞书 · 待同步 ${state.feishuPending} 条"
+        state.feishuLastSyncAt > 0 -> "飞书 · 已同步 ${feishuTime(state.feishuLastSyncAt)}"
+        else -> "飞书 · 已连接"
+    }
+    val emphasis = state.feishuError != null || state.feishuPending > 0
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(6.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 2.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = if (state.feishuBusy) "◌" else "☁",
+            color = scheme.onPrimary.copy(alpha = 0.75f),
+            fontSize = 11.sp
+        )
+        Spacer(Modifier.width(5.dp))
+        Text(
+            text = text,
+            color = scheme.onPrimary.copy(alpha = if (emphasis) 0.95f else 0.72f),
+            fontSize = 11.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false)
+        )
+    }
+}
+
+private fun feishuTime(epochMs: Long): String =
+    SimpleDateFormat("MM-dd HH:mm", Locale.US).format(Date(epochMs))
 
 @Composable
 private fun ProgressBar(

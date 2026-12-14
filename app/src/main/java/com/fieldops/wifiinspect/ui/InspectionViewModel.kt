@@ -12,6 +12,16 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.fieldops.wifiinspect.data.ClassMigration
 import com.fieldops.wifiinspect.data.ClassRepository
 import com.fieldops.wifiinspect.data.InspectionStore
+import com.fieldops.wifiinspect.data.FeishuClient
+import com.fieldops.wifiinspect.data.FeishuConfig
+import com.fieldops.wifiinspect.data.FeishuCredentials
+import com.fieldops.wifiinspect.data.FeishuLink
+import com.fieldops.wifiinspect.data.FeishuLinkResult
+import com.fieldops.wifiinspect.data.FeishuQueue
+import com.fieldops.wifiinspect.data.FeishuRowIndex
+import com.fieldops.wifiinspect.data.FeishuSync
+import com.fieldops.wifiinspect.data.FeishuWeekInput
+import com.fieldops.wifiinspect.data.SharedPrefsStore
 import com.fieldops.wifiinspect.data.ImageExporter
 import com.fieldops.wifiinspect.data.NetProbe
 import com.fieldops.wifiinspect.data.PeriodAggregator
@@ -127,7 +137,29 @@ data class InspectionUiState(
      * 算好放在状态里而不是让界面自己算：一眼看不完四十八行，用户很可能一边看一边
      * 上下滑，中途状态一变（归档了某个班）就重算一次、列表跳动会让人以为点错了。
      */
-    val codePlan: ClassMigration.Plan? = null
+    val codePlan: ClassMigration.Plan? = null,
+
+    // ---------------------------------------------------------------- 飞书
+
+    /** 凭证齐 + 这所学校绑了表。false 时头部那行显示「未连接」。 */
+    val feishuReady: Boolean = false,
+    /** 还没写进飞书的（周, 班）条数。 */
+    val feishuPending: Int = 0,
+    /** 上次同步成功的时间戳，0 = 从没成功过。 */
+    val feishuLastSyncAt: Long = 0L,
+    val feishuBusy: Boolean = false,
+    /** 正在做什么，例如「正在补 3 列…」。同步是串行的，这一步要让人看见。 */
+    val feishuStage: String? = null,
+    /** 最近一次失败的原因。**和 [message] 分开**：这个是持续显示在设置页里的，不是一闪而过的 Snackbar。 */
+    val feishuError: String? = null,
+    /** 「测试连接」的结果，同样持续显示。 */
+    val feishuReport: String? = null,
+    /** 设置页回显用的 App ID（不是 secret）。 */
+    val feishuAppId: String = "",
+    /** 打码后的 secret，只用于告诉用户「已经存了」，原文永不回显。 */
+    val feishuSecretMask: String = "",
+    /** 已绑定的表格链接原文。 */
+    val feishuLink: String = ""
 ) {
     val totalCount: Int get() = classes.size
     val doneCount: Int get() = classes.count { manifest.rooms[it.id]?.done == true }
@@ -183,6 +215,30 @@ class InspectionViewModel(
     private val roomMeta = RoomMetaStore(inspectionDir)
     private val termCalendar = TermCalendar(inspectionDir)
     private val wifiConnector = WifiConnector(application)
+
+    // ---------------------------------------------------------------- 飞书
+
+    /**
+     * 凭证走**独立**的 SharedPreferences 文件（`feishu_prefs`），不和
+     * `wifi_inspect_prefs` 混：那个文件里的东西是"测试 App 选择"，清缓存时整份清，
+     * 把 App Secret 一起清掉还好，把用户辛苦申请的协作者权限配置清掉就烦了。
+     */
+    private val feishuPrefs = FeishuConfig(
+        SharedPrefsStore(
+            application.getSharedPreferences(FeishuConfig.PREFS_NAME, Context.MODE_PRIVATE)
+        )
+    )
+    private val feishuQueue = FeishuQueue(FeishuQueue.fileOf(inspectionDir))
+    private val feishuRows = FeishuRowIndex(FeishuRowIndex.fileOf(inspectionDir))
+    private val feishuClient = FeishuClient(application)
+    private val feishuSync = FeishuSync(
+        schoolId = school.id,
+        config = feishuPrefs,
+        client = feishuClient,
+        queue = feishuQueue,
+        index = feishuRows,
+        source = { weekNo -> feishuInputOf(weekNo) }
+    )
 
     // 校名一开始就有（来自注册表，不用读磁盘），直接带进初始状态 ——
     // 否则列表页顶部会先闪一下空白标题
@@ -245,6 +301,8 @@ class InspectionViewModel(
                         linkedSsid = wifiConnector.connectedSsid()
                     )
                 }
+                // 飞书的"待同步 / 上次同步"也在头部显示，和主数据一起刷
+                refreshFeishuState()
             }.onFailure { error ->
                 _state.update {
                     it.copy(loading = false, loadError = error.message ?: "读取班级清单失败")
@@ -452,6 +510,7 @@ class InspectionViewModel(
                         }
                     )
                 }
+                enqueueFeishu(room.id)
             }.onFailure { error ->
                 _state.update { it.copy(message = "标记失败：${error.message}") }
             }
@@ -664,6 +723,7 @@ class InspectionViewModel(
                         message = if (r.normal) "网络正常" else "网络异常：${r.verdictNote ?: "未知原因"}"
                     )
                 }
+                enqueueFeishu(room.id)
             }.onFailure { error ->
                 _liveSpeed.value = 0.0
                 _state.update {
@@ -809,6 +869,8 @@ class InspectionViewModel(
                         message = "已归档截图，${room.fullName} 完成"
                     )
                 }
+                // 归档改了格子也改了统计数 → 记一笔待同步
+                enqueueFeishu(room.id)
             }.onFailure { error ->
                 _state.update { it.copy(busy = false, message = "归档失败：${error.message}") }
             }
@@ -838,6 +900,7 @@ class InspectionViewModel(
                         message = "已归档测速结果，${room.fullName} 完成"
                     )
                 }
+                enqueueFeishu(room.id)
             }.onFailure { error ->
                 _state.update { it.copy(busy = false, message = "归档失败：${error.message}") }
             }
@@ -872,6 +935,7 @@ class InspectionViewModel(
                         message = "已删除截图，${room.fullName} 回到未完成"
                     )
                 }
+                enqueueFeishu(room.id)
             }.onFailure { error ->
                 _state.update { it.copy(busy = false, message = "删除失败：${error.message}") }
             }
@@ -979,6 +1043,261 @@ class InspectionViewModel(
         _state.update { it.copy(postedImage = null) }
     }
 
+    // ---------------------------------------------------------------- 飞书同步
+
+    /**
+     * 某个班的数据变了 → 记一笔「这一周要重写」。
+     *
+     * 为什么不在写成功的地方直接联网：现场经常没网，归档那一下不能因为
+     * 上不了飞书就失败。先落盘（一条 JSON）、再异步 flush，断网时也只是
+     * 队列里多一条，恢复网络后自动补上。
+     */
+    private fun enqueueFeishu(roomId: String) {
+        // 教学周没设置就定位不到表里那一行。静默跳过 —— 这是"还没配置"，
+        // 不是错误，不该弹提示打断正在巡检的人
+        val weekNo = _state.value.termWeekNo ?: return
+        viewModelScope.launch {
+            val items = withContext(Dispatchers.IO) {
+                runCatching { feishuQueue.append(weekNo, roomId) }.getOrNull()
+            } ?: return@launch
+            _state.update { it.copy(feishuPending = items.size) }
+            if (_state.value.feishuReady) flushFeishu(auto = true)
+        }
+    }
+
+    /** 重新读一遍飞书的配置和队列状态（进页面、设置完、同步完都调）。 */
+    fun refreshFeishuState() {
+        viewModelScope.launch {
+            val snapshot = withContext(Dispatchers.IO) {
+                val credentials = feishuPrefs.credentials()
+                FeishuSnapshot(
+                    ready = feishuPrefs.readyFor(school.id),
+                    pending = feishuQueue.pendingCount(),
+                    lastSyncAt = feishuPrefs.lastSyncAt(),
+                    appId = credentials?.appId.orEmpty(),
+                    secretMask = credentials?.maskedSecret.orEmpty(),
+                    link = feishuPrefs.bindingOf(school.id)?.linkText.orEmpty()
+                )
+            }
+            _state.update {
+                it.copy(
+                    feishuReady = snapshot.ready,
+                    feishuPending = snapshot.pending,
+                    feishuLastSyncAt = snapshot.lastSyncAt,
+                    feishuAppId = snapshot.appId,
+                    feishuSecretMask = snapshot.secretMask,
+                    feishuLink = snapshot.link
+                )
+            }
+        }
+    }
+
+    /**
+     * 保存凭证和表格链接，**顺手测一次连接**。
+     *
+     * 保存和测试合在一个动作里：分两步的话，用户填完看到「已保存」就走了，
+     * 直到第一次归档才发现权限没配 —— 而那时候人在走廊上，改不了飞书设置。
+     */
+    fun saveFeishuSettings(appId: String, appSecret: String, link: String) {
+        // Secret 留空表示"不修改"：存进去之后界面上只剩打码，没理由让人重打一遍
+        val secret = appSecret.trim().ifEmpty { feishuPrefs.credentials()?.appSecret.orEmpty() }
+        val invalid = FeishuConfig.validate(appId, secret)
+        if (invalid != null) {
+            _state.update { it.copy(feishuError = invalid) }
+            return
+        }
+        val parsed = FeishuLink.parse(link)
+        if (parsed is FeishuLinkResult.Invalid) {
+            _state.update { it.copy(feishuError = parsed.reason) }
+            return
+        }
+        val target = (parsed as FeishuLinkResult.Ok).target
+        viewModelScope.launch {
+            _state.update {
+                it.copy(feishuBusy = true, feishuStage = "正在保存…", feishuError = null, feishuReport = null)
+            }
+            val connection = withContext(Dispatchers.IO) {
+                runCatching {
+                    feishuPrefs.saveCredentials(FeishuCredentials(appId.trim(), secret))
+                    feishuPrefs.saveBinding(school.id, target, link.trim())
+                    feishuSync.test { stage ->
+                        _state.update { it.copy(feishuStage = stage) }
+                    }
+                }.getOrElse {
+                    FeishuSync.Connection(false, it.message ?: "保存失败")
+                }
+            }
+            _state.update {
+                it.copy(
+                    feishuBusy = false,
+                    feishuStage = null,
+                    feishuReady = feishuPrefs.readyFor(school.id),
+                    feishuAppId = appId.trim(),
+                    feishuSecretMask = FeishuLink.mask(secret),
+                    feishuLink = link.trim(),
+                    feishuReport = connection.message,
+                    feishuError = if (connection.ok) null else connection.message
+                )
+            }
+        }
+    }
+
+    /** 只测试、不改配置。用于「飞书里改完协作者，回来验一下」。 */
+    fun testFeishu() {
+        if (_state.value.feishuBusy) return
+        viewModelScope.launch {
+            _state.update { it.copy(feishuBusy = true, feishuStage = "正在测试…", feishuReport = null) }
+            val connection = withContext(Dispatchers.IO) {
+                runCatching {
+                    feishuSync.test { stage -> _state.update { it.copy(feishuStage = stage) } }
+                }.getOrElse { FeishuSync.Connection(false, it.message ?: "测试失败") }
+            }
+            _state.update {
+                it.copy(
+                    feishuBusy = false,
+                    feishuStage = null,
+                    feishuReport = connection.message,
+                    feishuError = if (connection.ok) null else connection.message
+                )
+            }
+        }
+    }
+
+    /**
+     * 把队列里的脏周写进飞书。
+     *
+     * [auto] = 归档后自动触发：失败只记在头部那行小字里，不弹 Snackbar ——
+     * 否则在走廊里边走边归档，每没网失败一次就弹一次，人就不看提示了。
+     */
+    fun flushFeishu(auto: Boolean = false) {
+        if (_state.value.feishuBusy) return
+        if (!_state.value.feishuReady) {
+            if (!auto) {
+                _state.update { it.copy(feishuError = "还没配置飞书：先把 App ID / Secret / 表格链接填上") }
+            }
+            return
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(feishuBusy = true, feishuStage = "正在同步…", feishuError = null) }
+            val report = withContext(Dispatchers.IO) {
+                runCatching {
+                    feishuSync.flush { stage ->
+                        _state.update { it.copy(feishuStage = stage) }
+                    }
+                }.getOrElse {
+                    FeishuSync.Report(pending = feishuQueue.pendingCount(), error = it.message ?: "同步失败")
+                }
+            }
+            val latestSync = withContext(Dispatchers.IO) { feishuPrefs.lastSyncAt() }
+            _state.update {
+                it.copy(
+                    feishuBusy = false,
+                    feishuStage = null,
+                    feishuPending = report.pending,
+                    feishuLastSyncAt = latestSync,
+                    feishuError = report.error,
+                    feishuReport = if (report.ok) syncSummary(report) else it.feishuReport,
+                    message = if (!auto && report.synced.isNotEmpty()) syncSummary(report) else it.message
+                )
+            }
+        }
+    }
+
+    private fun syncSummary(report: FeishuSync.Report): String {
+        if (report.synced.isEmpty()) return "飞书已是最新"
+        val weeks = report.synced.sorted().joinToString("、") { "第${it}周" }
+        val columns = if (report.createdColumns.isEmpty()) {
+            ""
+        } else {
+            "，补了 ${report.createdColumns.size} 列"
+        }
+        return "已同步 $weeks$columns"
+    }
+
+    /** 预建整学期的周行。已经存在的那几行不动格子。 */
+    fun initFeishuWeeks() {
+        if (_state.value.feishuBusy) return
+        if (!_state.value.feishuReady) {
+            _state.update { it.copy(feishuError = "还没配置飞书：先把 App ID / Secret / 表格链接填上") }
+            return
+        }
+        if (_state.value.termAnchor == null) {
+            _state.update { it.copy(feishuError = "先设置开学日期（第 1 周从哪天开始），否则算不出每一周是哪几天") }
+            return
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(feishuBusy = true, feishuStage = "正在初始化周行…", feishuError = null) }
+            val report = withContext(Dispatchers.IO) {
+                runCatching {
+                    feishuSync.initWeeks(FeishuSync.DEFAULT_WEEKS) { stage ->
+                        _state.update { it.copy(feishuStage = stage) }
+                    }
+                }.getOrElse {
+                    FeishuSync.Report(pending = feishuQueue.pendingCount(), error = it.message ?: "初始化失败")
+                }
+            }
+            _state.update {
+                it.copy(
+                    feishuBusy = false,
+                    feishuStage = null,
+                    feishuError = report.error,
+                    feishuReport = when {
+                        report.error != null -> report.error
+                        report.synced.isEmpty() -> "20 行都已经在了，没有新建"
+                        else -> "已建 ${report.synced.size} 行（第 ${report.synced.min()} ~ ${report.synced.max()} 周）"
+                    }
+                )
+            }
+        }
+    }
+
+    /** 解绑这所学校的表。**不动凭证** —— 换表不该让用户重填一次 Secret。 */
+    fun unbindFeishu() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                feishuPrefs.clearBinding(school.id)
+                // 行号缓存属于旧表，留着会把第 15 周写到别的表的那一行上
+                feishuRows.clear()
+                feishuQueue.clear()
+            }
+            _state.update {
+                it.copy(
+                    feishuReady = false,
+                    feishuPending = 0,
+                    feishuLink = "",
+                    feishuReport = null,
+                    feishuError = null,
+                    message = "已解绑飞书表格"
+                )
+            }
+        }
+    }
+
+    fun clearFeishuNotice() {
+        _state.update { it.copy(feishuError = null, feishuReport = null) }
+    }
+
+    /**
+     * 给同步层算「第 N 周那一行」要用的输入。
+     *
+     * 这里回到磁盘重新聚合，而不是直接用界面上的 `manifest`：队列里的脏周
+     * 可能是上周的（上周五归档，周一才联网），界面此刻显示的是本周。
+     */
+    private fun feishuInputOf(weekNo: Int): FeishuWeekInput? {
+        val anchor = _state.value.termAnchor ?: return null
+        val monday = TermWeek.mondayOf(anchor, weekNo) ?: return null
+        val snapshot = runCatching {
+            PeriodAggregator.aggregate(store, WeekUtil.weekKeyOf(monday))
+        }.getOrNull() ?: return null
+        return FeishuWeekInput(
+            weekNo = weekNo,
+            monday = monday,
+            classes = _state.value.classes,
+            records = snapshot.manifest.rooms,
+            expectedSsids = _state.value.ssidMap
+        )
+    }
+
     fun clearMessage() {
         _state.update { it.copy(message = null) }
     }
@@ -1033,4 +1352,14 @@ private data class Loaded(
     val ssidMap: Map<String, String>,
     val daysWithData: Set<String>,
     val termAnchor: TermAnchor?
+)
+
+/** 飞书的配置 + 队列状态，一次 IO 读回来。 */
+private data class FeishuSnapshot(
+    val ready: Boolean,
+    val pending: Int,
+    val lastSyncAt: Long,
+    val appId: String,
+    val secretMask: String,
+    val link: String
 )

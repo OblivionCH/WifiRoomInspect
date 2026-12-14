@@ -112,4 +112,31 @@ class TermWeekTest {
         assertEquals(1, TermWeek.anchorFromCurrentWeek(-5, dec8).week)
         assertEquals(60, TermWeek.anchorFromCurrentWeek(999, dec8).week)
     }
+
+    // ---------------------------------------------------------------- 反查
+
+    @Test
+    fun `周号能反查出那一周的周一`() {
+        // 飞书同步要的：队列里只有周号，行里的「周起始日」得是那一周的周一
+        val anchor = TermWeek.anchorFromTermStart(sep1)
+        // 9/1 是周二，第 1 周的周一是 8/31
+        assertEquals(LocalDate.of(2026, 8, 31), TermWeek.mondayOf(anchor, 1))
+        assertEquals(LocalDate.of(2026, 12, 7), TermWeek.mondayOf(anchor, 15))
+        // 正反两条路必须互相对上，任一边偏一周都会把数据写到隔壁行
+        assertEquals(15, TermWeek.weekNoOf(anchor, dec8))
+    }
+
+    @Test
+    fun `没设开学日期就反查不出来`() {
+        // 宁可返回 null 让同步跳过这一周，也不要凭空猜一个日期写进表里
+        assertNull(TermWeek.mondayOf(null, 1))
+        assertNull(TermWeek.mondayOf(TermAnchor("不是日期", 1), 2))
+    }
+
+    @Test
+    fun `学期中间设的锚点也能反查到第 1 周`() {
+        // 老师在第 15 周才装上这个 App 并校正周次：第 1 周必须还能倒推出来
+        val anchor = TermWeek.anchorFromCurrentWeek(15, LocalDate.of(2026, 12, 14))
+        assertEquals(LocalDate.of(2026, 9, 7), TermWeek.mondayOf(anchor, 1))
+    }
 }

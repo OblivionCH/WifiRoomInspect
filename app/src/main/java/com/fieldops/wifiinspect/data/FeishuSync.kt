@@ -1,0 +1,411 @@
+package com.fieldops.wifiinspect.data
+
+/**
+ * 把本地队列里的「脏周」写进飞书。**编排层，不做任何解析**。
+ *
+ * 一次 flush 的顺序是固定的，每一步都为下一步准备条件：
+ * 1. 拿凭证 / 绑定，缺就直接返回（不联网）
+ * 2. 换 token（本地缓存，2 小时内复用）
+ * 3. 拉一次列清单 → 补缺的列 → 得到「列名 → field_id」
+ * 4. 对每个脏周：算整行 → 找 record_id（缓存优先，没有就 search）→ update 或 create
+ * 5. 写成功才删队列里那一周
+ *
+ * **写成功才删**这条很重要：先删后写的话，写失败那次的数据就永久丢了 ——
+ * 而用户看到的是"同步成功了"（因为队列空了）。
+ *
+ * 为什么整行覆盖而不是按格写：一格变了，同一行那四个统计数也得跟着变，
+ * 而格子是文本、飞书算不出来。代价是多人同时改同一周会互相覆盖（当前单人用）。
+ */
+class FeishuSync(
+    private val schoolId: String,
+    private val config: FeishuConfig,
+    private val client: FeishuClient,
+    private val queue: FeishuQueue,
+    private val index: FeishuRowIndex,
+    /**
+     * 给一个教学周号，返回那一行要用的全部输入。返回 null 表示"这一周算不出来"
+     * （教学周没设置、或者读盘失败）。
+     *
+     * 做成回调而不是直接依赖 `InspectionStore`：这个类因此完全不碰磁盘布局，
+     * 换学期、换目录都不用改它。
+     */
+    private val source: (Int) -> FeishuWeekInput?
+) {
+
+    data class Report(
+        val synced: List<Int> = emptyList(),
+        val failed: List<Int> = emptyList(),
+        val pending: Int = 0,
+        /** 第一条错误的原因，直接弹给用户看。 */
+        val error: String? = null,
+        /** 补建了哪些列，用来在设置页说一句"已自动补 2 列"。 */
+        val createdColumns: List<String> = emptyList()
+    ) {
+        val ok: Boolean get() = error == null && failed.isEmpty()
+    }
+
+    data class Connection(
+        val ok: Boolean,
+        val message: String,
+        val missingColumns: List<String> = emptyList()
+    )
+
+    // ---------------------------------------------------------------- 测试连接
+
+    /**
+     * 「测试连接」：只读，不改表。
+     *
+     * 除了证明凭证能用，还要把**缺哪几列**列出来 —— 用户在飞书里对着改比
+     * 等同步报错再猜快得多。真正的补列发生在 flush 里，那一步是写的，不能在这个按钮后面。
+     */
+    fun test(onStage: ((String) -> Unit)? = null): Connection {
+        val credentials = config.credentials()
+            ?: return Connection(false, "还没填飞书应用的 App ID / App Secret")
+        val binding = config.bindingOf(schoolId)
+            ?: return Connection(false, "还没绑定多维表格，先把表格链接粘进来")
+
+        return try {
+            onStage?.invoke("正在获取访问凭证…")
+            val token = tokenOf(credentials)
+            onStage?.invoke("正在读取表结构…")
+            val fields = withRetry() { client.listFields(token, binding.target) }
+            val names = fields.map { it.name }.toMutableSet()
+            val missing = FeishuSheet.FIXED_COLUMNS.filter { it.name !in names }
+            val message = if (missing.isEmpty()) {
+                "连接正常：表里共 ${fields.size} 列，固定列齐全"
+            } else {
+                "连接正常：表里共 ${fields.size} 列，缺 ${missing.size} 列（同步时会自动补）"
+            }
+            Connection(true, message, missing.map { it.name })
+        } catch (e: FeishuException) {
+            Connection(false, e.message)
+        }
+    }
+
+    // ---------------------------------------------------------------- 同步
+
+    /** 把队列里的脏周全写一遍。调用方负责放到 IO 线程上。 */
+    @Synchronized
+    fun flush(onStage: ((String) -> Unit)? = null): Report {
+        val credentials = config.credentials()
+            ?: return fail("还没填飞书应用的 App ID / App Secret")
+        val binding = config.bindingOf(schoolId)
+            ?: return fail("还没绑定多维表格，先把表格链接粘进来")
+
+        val weeks = queue.pendingWeeks()
+        if (weeks.isEmpty()) {
+            return Report(pending = 0)
+        }
+
+        val token = try {
+            onStage?.invoke("正在获取访问凭证…")
+            tokenOf(credentials)
+        } catch (e: FeishuException) {
+            return fail(e.message ?: "获取访问凭证失败")
+        }
+
+        val synced = ArrayList<Int>(weeks.size)
+        val failed = ArrayList<Int>()
+        var firstError: String? = null
+        var columns: Columns? = null
+        val created = ArrayList<String>()
+
+        for (week in weeks) {
+            val input = source(week)
+            if (input == null) {
+                failed += week
+                if (firstError == null) firstError = "读不到第 $week 周的数据（教学周设置或数据目录可能变了）"
+                continue
+            }
+            try {
+                if (columns == null) {
+                    columns = ensureColumns(token, binding.target, input, onStage)
+                    created += columns?.created.orEmpty()
+                }
+                val cols = columns ?: continue
+                writeWeek(token, binding.target, input, cols, onStage)
+                // 写成功才删队列：先删后写的话，失败那次的改动就永久消失了
+                queue.removeWeek(week)
+                synced += week
+            } catch (e: FeishuException) {
+                failed += week
+                if (firstError == null) firstError = e.message
+                // 列被删了重建会让 field_id 全部作废，缓存必须整份丢掉，
+                // 否则后面几周会挨个再错一遍
+                if (e.kind == FeishuException.Kind.STRUCTURE) columns = null
+            }
+        }
+
+        if (synced.isNotEmpty()) config.saveLastSyncAt(System.currentTimeMillis())
+        return Report(
+            synced = synced,
+            failed = failed,
+            pending = queue.pendingCount(),
+            error = if (failed.isEmpty()) null else firstError,
+            createdColumns = created
+        )
+    }
+
+    /**
+     * 预建整学期的周行。
+     *
+     * 已经存在的那几行**只补身份列**，不动格子 —— 万一用户上周已经同步过第 3 周，
+     * 重跑初始化不能把 48 个格子清空。
+     */
+    @Synchronized
+    fun initWeeks(
+        count: Int = DEFAULT_WEEKS,
+        onStage: ((String) -> Unit)? = null
+    ): Report {
+        val credentials = config.credentials()
+            ?: return fail("还没填飞书应用的 App ID / App Secret")
+        val binding = config.bindingOf(schoolId)
+            ?: return fail("还没绑定多维表格，先把表格链接粘进来")
+
+        val inputs = (1..count).mapNotNull { source(it) }
+        if (inputs.isEmpty()) {
+            return fail("算不出教学周的日期，先在主页设置开学日期（第 1 周从哪天开始）")
+        }
+
+        val token = try {
+            onStage?.invoke("正在获取访问凭证…")
+            tokenOf(credentials)
+        } catch (e: FeishuException) {
+            return fail(e.message ?: "获取访问凭证失败")
+        }
+
+        val created = ArrayList<Int>()
+        val failed = ArrayList<Int>()
+        var firstError: String? = null
+        var columns: Columns? = null
+        val newColumns = ArrayList<String>()
+
+        for (input in inputs) {
+            try {
+                if (columns == null) {
+                    columns = ensureColumns(token, binding.target, input, onStage)
+                    newColumns += columns?.created.orEmpty()
+                }
+                val cols = columns ?: continue
+                val row = FeishuSheet.initRow(input.weekNo, input.monday, input.classes.size)
+                val existing = index.get(input.weekNo)
+                    ?: withRetry() {
+                        client.findRecordId(token, binding.target, FeishuSheet.COL_WEEK, row.title)
+                    }
+                if (existing != null) {
+                    index.put(input.weekNo, existing)
+                    continue
+                }
+                onStage?.invoke("正在建第 ${input.weekNo} 周…")
+                val id = withRetry() {
+                    client.createRecord(token, binding.target, rowValues(row.initFields(), cols, row.title))
+                }
+                if (id.isNotEmpty()) {
+                    index.put(input.weekNo, id)
+                    created += input.weekNo
+                }
+            } catch (e: FeishuException) {
+                failed += input.weekNo
+                if (firstError == null) firstError = e.message
+                if (e.kind == FeishuException.Kind.STRUCTURE) columns = null
+            }
+        }
+
+        return Report(
+            synced = created,
+            failed = failed,
+            pending = queue.pendingCount(),
+            error = if (failed.isEmpty()) null else firstError,
+            createdColumns = newColumns
+        )
+    }
+
+    // ---------------------------------------------------------------- 内部
+
+    private fun fail(message: String): Report =
+        Report(pending = queue.pendingCount(), error = message)
+
+    /** 本地 token 够用就不联网；不够就换一个并落盘。 */
+    private fun tokenOf(credentials: FeishuCredentials): String {
+        config.token()?.let { return it.value }
+        val fresh = withRetry() { client.fetchToken(credentials) }
+        config.saveToken(fresh.value, fresh.expireAtMs)
+        return fresh.value
+    }
+
+    /**
+     * 拉一次列清单，把缺的列补上，返回「列名 → field_id」。
+     *
+     * 用 field_id 而不是列名写记录：用户改列名（`2501` → `高一1班`）时不会写失败。
+     */
+    private fun ensureColumns(
+        token: String,
+        target: FeishuTarget,
+        input: FeishuWeekInput,
+        onStage: ((String) -> Unit)?
+    ): Columns {
+        val existing = withRetry() { client.listFields(token, target) }
+        val byName = LinkedHashMap<String, String>()
+        val byNameType = HashMap<String, Int>()
+        // 主键列可能叫「文本」（飞书新建表时的默认第一列），也可能就是我们的「教学周」。
+        // 不是「教学周」的话，写行的时候要往它里面写周号，否则主键是空的：
+        // 第一行或许能建，第二行就撞"主键重复"
+        var primaryId: String? = null
+        existing.forEach {
+            byName[it.name] = it.id
+            byNameType[it.name] = it.type
+            if (it.primary) primaryId = it.id
+        }
+
+        // 类型被改过（比如把「完成数」改成了单选）比缺列更难查：
+        // 写进去会报一串数字，用户完全看不出是"这一列的类型变了"
+        val typeIssues = FeishuSheet.FIXED_COLUMNS.mapNotNull { column ->
+            val actual = byNameType[column.name] ?: return@mapNotNull null
+            if (actual == column.type.code) null else "${column.name}（应为${column.type.label}）"
+        }
+        if (typeIssues.isNotEmpty()) {
+            throw FeishuException(
+                FeishuException.Kind.STRUCTURE,
+                null,
+                "这几列的类型被改过：${typeIssues.joinToString("、")}。" +
+                    "请在飞书里改回原类型，或删掉这几列让 App 重建"
+            )
+        }
+
+        val wanted = FeishuSheet.FIXED_COLUMNS +
+            FeishuSheet.columnNames(input.classes).values.map {
+                FeishuColumn(it, FeishuFieldType.TEXT)
+            }
+        val missing = wanted.filter { it.name !in byName }
+        val created = ArrayList<String>(missing.size)
+        if (missing.isNotEmpty()) {
+            onStage?.invoke("正在补 ${missing.size} 列…")
+            missing.forEach { column ->
+                val field = withRetry() {
+                    client.createField(token, target, column)
+                }
+                if (field.id.isNotEmpty()) {
+                    byName[column.name] = field.id
+                    created += column.name
+                }
+            }
+        }
+        return Columns(byName, primaryId, created)
+    }
+
+    /**
+     * 列集合 + 主键列。
+     *
+     * [primaryId] 单独拎出来是因为它可能不在 [ids] 里（列名不是「教学周」），
+     * 而每一次写行都必须给它一个非空且唯一的值。
+     */
+    private data class Columns(
+        val ids: Map<String, String>,
+        val primaryId: String?,
+        val created: List<String>
+    )
+
+    /**
+     * 写一周。
+     *
+     * 缓存里的 record_id 可能是**上一张表**的（用户换过表），或者那一行被人手工删了。
+     * 这时 update 会失败 —— 不重试的话用户得手动清缓存才能恢复。所以任何一次
+     * 带缓存 id 的写入失败，都作废这条缓存、重新搜一遍再写一次。
+     */
+    private fun writeWeek(
+        token: String,
+        target: FeishuTarget,
+        input: FeishuWeekInput,
+        columns: Columns,
+        onStage: ((String) -> Unit)?
+    ) {
+        val row = FeishuSheet.buildRow(input)
+        val values = rowValues(row.fields(), columns, row.title)
+
+        val cached = index.get(input.weekNo)
+        if (cached != null) {
+            try {
+                withRetry() {
+                    client.updateRecord(token, target, cached, values)
+                }
+                config.saveLastSyncAt(System.currentTimeMillis())
+                return
+            } catch (e: FeishuException) {
+                index.remove(input.weekNo)
+                if (e.kind == FeishuException.Kind.STRUCTURE ||
+                    e.kind == FeishuException.Kind.PERMISSION
+                ) {
+                    // 权限问题重搜一遍也一样，别浪费一次搜索
+                    throw e
+                }
+            }
+        }
+
+        onStage?.invoke("正在查找第 ${input.weekNo} 周…")
+        val found = withRetry() {
+            client.findRecordId(token, target, FeishuSheet.COL_WEEK, row.title)
+        }
+        if (found != null) {
+            withRetry() {
+                client.updateRecord(token, target, found, values)
+            }
+            index.put(input.weekNo, found)
+        } else {
+            val id = withRetry() {
+                client.createRecord(token, target, values)
+            }
+            if (id.isNotEmpty()) index.put(input.weekNo, id)
+        }
+        config.saveLastSyncAt(System.currentTimeMillis())
+    }
+
+    /**
+     * 列名 → field_id。没有 id 的列（理论上不该有）直接跳过，别写出一堆空列。
+     *
+     * 末尾那段是**主键兜底**：如果表的主键不是「教学周」（飞书建表时默认叫「文本」），
+     * 就把周号写进主键。不写的话主键为空 —— 第一行侥幸能建，第二行开始就失败，
+     * 而且报错和"周号重复"长得一模一样，极难查。
+     */
+    private fun rowValues(
+        fields: Map<String, Any?>,
+        columns: Columns,
+        weekTitle: String
+    ): Map<String, Any?> {
+        val out = LinkedHashMap<String, Any?>(fields.size + 1)
+        fields.forEach { (name, value) ->
+            val id = columns.ids[name] ?: return@forEach
+            out[id] = value
+        }
+        val primary = columns.primaryId
+        if (primary != null && primary !in out) out[primary] = weekTitle
+        return out
+    }
+
+    /**
+     * 退避重试。只重试 [FeishuException.retryable] 的那几类 ——
+     * 权限错误重试十次还是权限错误，只是让用户多等 7 秒。
+     *
+     * 这里直接 `Thread.sleep`：调用方本来就在 IO 线程上，一次退避最多 4 秒，
+     * 把整段编排拆成"状态机 + 定时器"换来的只是把顺序藏进回调里。
+     */
+    private fun <T> withRetry(block: () -> T): T {
+        var attempt = 0
+        while (true) {
+            try {
+                return block()
+            } catch (e: FeishuException) {
+                if (!e.retryable || attempt >= BACKOFF_MS.size) throw e
+                val wait = BACKOFF_MS[attempt]
+                attempt++
+                runCatching { Thread.sleep(wait) }
+            }
+        }
+    }
+
+    companion object {
+        /** 一学期按 20 周预建。多出来的周删起来比逐周补行便宜。 */
+        const val DEFAULT_WEEKS = 20
+
+        private val BACKOFF_MS = longArrayOf(1_000L, 2_000L, 4_000L)
+    }
+}

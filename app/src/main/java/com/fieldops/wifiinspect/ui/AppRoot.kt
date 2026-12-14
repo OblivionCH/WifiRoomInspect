@@ -211,6 +211,7 @@ private fun SchoolApp(
 
     if (selectedRoom == null) {
         var showCalendar by rememberSaveable { mutableStateOf(false) }
+        var showFeishu by rememberSaveable { mutableStateOf(false) }
 
         RoomListScreen(
             state = state,
@@ -231,8 +232,10 @@ private fun SchoolApp(
             onPreviewCodes = vm::previewCodes,
             onApplyCodes = vm::applyCodePlan,
             onDismissCodes = vm::dismissCodePlan,
-            onOpenSchoolPicker = { showSchoolPicker = true }
+            onOpenSchoolPicker = { showSchoolPicker = true },
+            onOpenFeishu = { showFeishu = true }
         )
+
 
         if (showSchoolPicker) {
             SchoolPickerSheet(
@@ -249,6 +252,19 @@ private fun SchoolApp(
                     onManageSchools()
                 },
                 onDismiss = { showSchoolPicker = false }
+            )
+        }
+
+        if (showFeishu) {
+            FeishuSettingsSheet(
+                state = state,
+                onSave = vm::saveFeishuSettings,
+                onTest = vm::testFeishu,
+                onSync = { vm.flushFeishu() },
+                onInitWeeks = vm::initFeishuWeeks,
+                onUnbind = vm::unbindFeishu,
+                onClearNotice = vm::clearFeishuNotice,
+                onDismiss = { showFeishu = false }
             )
         }
 

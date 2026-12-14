@@ -95,6 +95,11 @@ data class ShotRecord(
  * 1.10.0 加了 [rssi]（信号强度）：连上 AP 时顺手就有，不额外花时间，
  * 排障时"测出来慢"和"信号只有 -85dBm"是完全两回事。旧数据里没有这个字段，
  * 读出来是 null，不参与判定。
+ *
+ * 1.11.0 加了 [ssid]（这次测速实际连的 AP 名）。在这之前，"串网"只能靠
+ * **当场**读一次系统 WiFi 状态来判断，翻历史数据、或者把结果写进飞书时，
+ * 就说不清"当时到底连的是谁"了。存下来才有可追溯性 —— 这条记录的
+ * 一切判断（尤其是指控它连错班）都必须能从文件里复现。
  */
 data class NetSnapshot(
     val latencyMs: Long? = null,
@@ -103,7 +108,9 @@ data class NetSnapshot(
     val normal: Boolean = false,
     val testedAt: Long = 0L,
     /** 测速那一刻的信号强度（dBm）。负值，越接近 0 越强。 */
-    val rssi: Int? = null
+    val rssi: Int? = null,
+    /** 测速那一刻实际连着的 SSID。旧数据为 null，不能用它反推。 */
+    val ssid: String? = null
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("latencyMs", latencyMs ?: JSONObject.NULL)
@@ -112,6 +119,7 @@ data class NetSnapshot(
         put("normal", normal)
         put("testedAt", testedAt)
         put("rssi", rssi ?: JSONObject.NULL)
+        put("ssid", ssid ?: JSONObject.NULL)
     }
 
     companion object {
@@ -123,7 +131,12 @@ data class NetSnapshot(
                 online = json.optBoolean("online", false),
                 normal = json.optBoolean("normal", false),
                 testedAt = json.optLong("testedAt", 0L),
-                rssi = if (json.isNull("rssi")) null else json.optInt("rssi")
+                rssi = if (json.isNull("rssi")) null else json.optInt("rssi"),
+                ssid = if (json.isNull("ssid")) {
+                    null
+                } else {
+                    json.optString("ssid").ifEmpty { null }
+                }
             )
         }
     }

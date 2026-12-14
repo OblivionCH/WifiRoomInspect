@@ -85,6 +85,24 @@ object TermWeek {
         val no = anchor.week + (days / 7).toInt()
         return no.takeIf { it >= 1 }
     }
+
+    /**
+     * 反查：第 [weekNo] 教学周的周一。是 [weekNoOf] 的逆运算。
+     *
+     * 飞书同步要用它 —— 队列里存的只有教学周号（`15`），而写进表里的是
+     * 「周起始日」这个日期字段。翻到历史周、或者隔了好几天才补同步时，
+     * 都必须能从周号还原出那一周的周一，不能拿"今天所在的周"顶替。
+     *
+     * 周号早于锚点（开学前）也照样算得出来，返回的是开学之前的某一天 ——
+     * 这比返回 null 好：那种数据本来就说明周号是错的，让它显形，别静静丢掉。
+     */
+    fun mondayOf(anchor: TermAnchor?, weekNo: Int): LocalDate? {
+        if (anchor == null) return null
+        val anchorMonday = runCatching {
+            LocalDate.parse(anchor.mondayKey, TermAnchor.DATE)
+        }.getOrNull() ?: return null
+        return anchorMonday.plusWeeks((weekNo - anchor.week).toLong())
+    }
 }
 
 /**
