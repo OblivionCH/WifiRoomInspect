@@ -57,7 +57,15 @@ object ZipExporter {
         snapshot: PeriodSnapshot,
         rooms: List<RoomInfo>,
         /** 这一周是第几教学周。没设置教学周时为 null，文件名就不带前缀。 */
-        termWeekNo: Int? = null
+        termWeekNo: Int? = null,
+        /**
+         * 校名。打进文件名里（`弘益高级中学_第15周_….zip`）。
+         *
+         * 一台手机管好几所学校时，两个学校导出的 zip 都叫「第15周_12-01至12-05」
+         * 落到同一个下载目录，收到的老师根本分不清哪个是自己的；
+         * 转发到微信群里更是只能靠点开看截图才认得出。
+         */
+        schoolName: String? = null
     ): Result {
         val manifest = snapshot.manifest
         if (manifest.rooms.isEmpty()) {
@@ -100,7 +108,9 @@ object ZipExporter {
             val days = WeekUtil.daysOfWeek(snapshot.weekKey)
             "${days.first()}至${days.last()}"
         }
-        val fileName = (termWeekNo?.let { "第${it}周_" } ?: "") + "$range.zip"
+        val weekPrefix = termWeekNo?.let { "第${it}周_" } ?: ""
+        val schoolPrefix = safeFilePart(schoolName)?.let { "${it}_" } ?: ""
+        val fileName = schoolPrefix + weekPrefix + "$range.zip"
         val tmp = File(context.cacheDir, "export_$fileName")
         // 清单也过滤：否则已经删掉的班级还挂在 manifest.json 的 rooms 里
         val filtered = WeekManifest(
@@ -132,6 +142,22 @@ object ZipExporter {
             tmp.delete()
         }
     }
+
+    /**
+     * 校名进文件名前的清理：只挡掉**文件名非法字符**，中文原样留着。
+     *
+     * 不能像 [InspectionStore] 那样把非 ASCII 全换成 `-` —— 那个是给磁盘目录用的，
+     * 为了跨文件管理器和解压工具都不出问题；这里的文件名是给**人**看的，
+     * 「Hongyi-High-School_第15周_….zip」比「弘益高级中学_第15周_….zip」难认得多。
+     */
+    private fun safeFilePart(raw: String?): String? {
+        val cleaned = raw?.trim()
+            ?.replace(ILLEGAL_FILE_CHARS, "-")
+            ?.trim('-', ' ', '.')
+        return cleaned?.takeIf { it.isNotEmpty() }
+    }
+
+    private val ILLEGAL_FILE_CHARS = Regex("[\\\\/:*?\"<>|\\p{Cntrl}]")
 
     /**
      * 文件名带班级 ID，理论上不会撞；真撞了（比如手动改过文件）加序号，

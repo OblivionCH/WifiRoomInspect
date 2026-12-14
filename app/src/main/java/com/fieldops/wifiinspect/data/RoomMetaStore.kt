@@ -1,6 +1,5 @@
 package com.fieldops.wifiinspect.data
 
-import android.content.Context
 import org.json.JSONObject
 import java.io.File
 
@@ -16,16 +15,15 @@ import java.io.File
  * 所以提到这里，生命周期和 `classes.json` 对齐（但不混在一个文件里：
  * 清单是用户维护的，元数据是程序攒的，分开才不会因为加个班把数据冲掉）。
  *
- * 落盘：`files/inspection/room-meta.json`
+ * 落盘：`files/schools/s1/inspection/room-meta.json`（1.9.0 起按学校分目录）
  * ```json
  * { "schemaVersion": 1, "rooms": { "G1-01": "HY-G1-01" } }
  * ```
  * 值直接是 SSID 字符串，不套对象 —— 只有一个字段，套一层只是让读写都多一次 getJSONObject。
  */
-class RoomMetaStore(private val context: Context) {
+class RoomMetaStore(private val inspectionDir: File) {
 
-    private val file: File
-        get() = File(File(context.filesDir, InspectionStore.ROOT_DIR_NAME), FILE_NAME)
+    private val file: File get() = File(inspectionDir, FILE_NAME)
 
     @Synchronized
     fun load(): Map<String, String> {

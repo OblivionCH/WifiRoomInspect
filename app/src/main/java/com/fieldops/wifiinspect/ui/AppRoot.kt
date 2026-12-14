@@ -1,36 +1,161 @@
 package com.fieldops.wifiinspect.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.compose.ui.platform.LocalContext
 import com.fieldops.wifiinspect.data.RoomInfo
+import com.fieldops.wifiinspect.data.SchoolEntry
+import com.fieldops.wifiinspect.data.SchoolStore
+import com.fieldops.wifiinspect.data.SchoolSummary
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
- * 应用入口：只做两件事——决定当前显示哪个页面、统一处理 Snackbar。
+ * 应用入口。**只做一件事：决定"现在看哪一所学校"**，然后把剩下的交给 [SchoolApp]。
+ *
+ * 1.9.0 之前这里是两页（班级列表 / 班级详情），因为 App 只服务一所学校。
+ * 加了学校这一层之后，页面变成三层 —— 学校列表（不属于任何学校）→ 某所学校的
+ * 班级列表 → 某所学校的班级详情。中间那层的所有数据都绑定在选中的学校上，
+ * 所以它被整体放进 [SchoolApp]，由 `key(school.id)` 兜住状态边界。
+ */
+@Composable
+fun AppRoot() {
+    val context = LocalContext.current
+    val appContext = remember(context) { context.applicationContext }
+    val schoolStore = remember(appContext) { SchoolStore(appContext) }
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    /** null = 还在读注册表（首次升级要从老数据复制，可能要几秒）。 */
+    var schools by remember { mutableStateOf<List<SchoolSummary>?>(null) }
+    var currentId by rememberSaveable { mutableStateOf<String?>(null) }
+
+    // 一次性把注册表读出来。首次启动会在这里做老数据复制（s1），
+    // 所以必须放在 IO 线程且界面显示加载态 —— 不能"先显示空学校列表再补上"，
+    // 用户在那一刻点了「添加学校」，就会在迁移还没跑完时又建一所
+    LaunchedEffect(schoolStore) {
+        schools = withContext(Dispatchers.IO) { schoolStore.loadAll() }
+    }
+
+    fun refreshSchools() {
+        scope.launch { schools = withContext(Dispatchers.IO) { schoolStore.loadAll() } }
+    }
+
+    fun showMessage(text: String) {
+        scope.launch { snackbarHostState.showSnackbar(text) }
+    }
+
+    val current: SchoolEntry? = schools?.firstOrNull { it.entry.id == currentId }?.entry
+
+    if (schools == null) {
+        CenterBox { CircularProgressIndicator() }
+        return
+    }
+
+    if (current == null) {
+        SchoolListScreen(
+            schools = schools,
+            snackbarHostState = snackbarHostState,
+            onOpen = { currentId = it.id },
+            onAdd = { name, template ->
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) {
+                        runCatching { schoolStore.add(name, template) }
+                    }
+                    result.onSuccess { entry ->
+                        // 先把新清单读回来再切过去：反过来的话会有一帧
+                        // "还在学校列表、但已经选中一所不存在的学校"
+                        schools = withContext(Dispatchers.IO) { schoolStore.loadAll() }
+                        // 建完直接进去：建一所学校的目的就是"开始干活"，
+                        // 让用户再点一次卡片是多余的一步
+                        currentId = entry.id
+                    }.onFailure { showMessage(it.message ?: "添加失败") }
+                }
+            },
+            onRename = { school, name ->
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) {
+                        runCatching { schoolStore.rename(school.id, name) }
+                    }
+                    result.onSuccess { refreshSchools() }
+                        .onFailure { showMessage(it.message ?: "改名失败") }
+                }
+            },
+            onRemove = { school ->
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) {
+                        runCatching { schoolStore.remove(school.id) }
+                    }
+                    result.onSuccess {
+                        refreshSchools()
+                        showMessage("已移除「${school.name}」，数据挪到了 schools/_trash")
+                    }.onFailure { showMessage(it.message ?: "移除失败") }
+                }
+            }
+        )
+        return
+    }
+
+    // key(school.id)：切学校时把这里面的 rememberSaveable（当前打开的班级）清掉。
+    // ViewModel 不靠它区分 —— 那是 viewModel(key = ...) 的事，见 [SchoolApp]
+    key(current.id) {
+        SchoolApp(
+            school = current,
+            schools = schools.orEmpty().map { it.entry },
+            snackbarHostState = snackbarHostState,
+            onSwitchSchool = { currentId = it.id },
+            onManageSchools = { currentId = null }
+        )
+    }
+}
+
+/**
+ * 一所学校内部的两页：班级列表 ↔ 班级详情。
+ *
  * 页面切换用状态而不是 Navigation 库，两个页面没必要引入额外依赖。
  */
 @Composable
-fun AppRoot(vm: InspectionViewModel = viewModel()) {
+private fun SchoolApp(
+    school: SchoolEntry,
+    schools: List<SchoolEntry>,
+    snackbarHostState: SnackbarHostState,
+    onSwitchSchool: (SchoolEntry) -> Unit,
+    onManageSchools: () -> Unit
+) {
+    // key 必须显式给：`viewModel()` 默认按"调用位置在组合里的哈希"取 key，
+    // 而这个调用位置在切换学校时是**同一个**，不显式区分就会拿到上一所学校的 ViewModel，
+    // 于是切到新学校看到的还是旧学校的班级。代价是每所学校的 ViewModel 都留在
+    // Activity 的 ViewModelStore 里（只有几所，占用可忽略），换来的是切回上一所
+    // 学校时不用重新读盘。
+    val vm: InspectionViewModel = viewModel(
+        key = "school:${school.id}",
+        factory = InspectionViewModel.factory(school)
+    )
+
     // 用 collectAsStateWithLifecycle 而不是 collectAsState：退到后台就停止收集。
     // 测速过程中按 home 键，liveSpeed 每 100ms 发一次值，不停收集会让被冻结的界面
     // 一直排队重组
     val state by vm.state.collectAsStateWithLifecycle()
     val liveSpeed by vm.liveSpeed.collectAsStateWithLifecycle()
-    val snackbarHostState = remember { SnackbarHostState() }
     var selectedRoomId by rememberSaveable { mutableStateOf<String?>(null) }
+    var showSchoolPicker by remember { mutableStateOf(false) }
 
     // 所有操作结果（归档成功 / 导出路径 / 报错）统一走 Snackbar
     LaunchedEffect(state.message) {
@@ -84,8 +209,27 @@ fun AppRoot(vm: InspectionViewModel = viewModel()) {
                 vm.refreshDaysWithData()
                 showCalendar = true
             },
-            onBackToCurrentWeek = vm::backToCurrentWeek
+            onBackToCurrentWeek = vm::backToCurrentWeek,
+            onOpenSchoolPicker = { showSchoolPicker = true }
         )
+
+        if (showSchoolPicker) {
+            SchoolPickerSheet(
+                schools = schools,
+                currentId = school.id,
+                onPick = { picked ->
+                    showSchoolPicker = false
+                    // 点自己就把弹层收掉，不做"重新加载当前学校"——
+                    // 那会让人以为刚才误触了什么
+                    if (picked.id != school.id) onSwitchSchool(picked)
+                },
+                onManage = {
+                    showSchoolPicker = false
+                    onManageSchools()
+                },
+                onDismiss = { showSchoolPicker = false }
+            )
+        }
 
         if (showCalendar) {
             CalendarSheet(

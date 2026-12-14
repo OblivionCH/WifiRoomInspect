@@ -2,10 +2,12 @@ package com.fieldops.wifiinspect.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -61,4 +63,15 @@ internal fun SectionCard(
             Column(Modifier.padding(16.dp), content = content)
         }
     }
+}
+
+/**
+ * 铺满可用空间、内容居中的容器。
+ *
+ * 列表页的「加载中 / 空清单 / 出错重试」三种占位都用它 —— 三处如果各写一遍
+ * `Box(fillMaxSize, contentAlignment = Center)`，字号和间距一定会飘。
+ */
+@Composable
+internal fun CenterBox(content: @Composable () -> Unit) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { content() }
 }

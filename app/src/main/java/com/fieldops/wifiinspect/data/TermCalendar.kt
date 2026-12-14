@@ -1,6 +1,5 @@
 package com.fieldops.wifiinspect.data
 
-import android.content.Context
 import com.fieldops.wifiinspect.util.WeekUtil
 import org.json.JSONObject
 import java.io.File
@@ -91,16 +90,16 @@ object TermWeek {
 /**
  * 教学周锚点的落盘。
  *
- * 放 `files/inspection/term.json`，和数据放同一个根目录 —— 它本身就是"这份数据属于
- * 哪个学期"的元信息，备份或排查时一起看最方便。
+ * 放 `files/schools/s1/inspection/term.json`，和这所学校的巡检数据同一个目录 ——
+ * 它本身就是"这份数据属于哪个学期"的元信息，备份或排查时一起看最方便。
+ * （1.9.0 起按学校分目录：两所学校的开学日期不一样，共用一份必然有一边是错的。）
  *
  * 只存一条锚点，不存学期表：学校每个学期开头重设一次就行，比维护一份学期列表
  * 少一个必须保持正确的数据结构。
  */
-class TermCalendar(private val context: Context) {
+class TermCalendar(private val inspectionDir: File) {
 
-    private val file: File
-        get() = File(File(context.filesDir, InspectionStore.ROOT_DIR_NAME), FILE_NAME)
+    private val file: File get() = File(inspectionDir, FILE_NAME)
 
     @Synchronized
     fun load(): TermAnchor? {

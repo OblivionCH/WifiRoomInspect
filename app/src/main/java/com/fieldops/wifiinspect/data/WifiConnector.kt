@@ -37,19 +37,15 @@ class WifiConnector(context: Context) {
         appContext.getSystemService(ConnectivityManager::class.java)
     private val main = Handler(Looper.getMainLooper())
 
-    private var callback: ConnectivityManager.NetworkCallback? = null
-    private var current: Network? = null
-    private var currentSsid: String? = null
-
     /** Android 10 以下没有 WifiNetworkSpecifier，只能走系统 WiFi 列表。 */
     val isSupported: Boolean
         get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && cm != null
 
     /** 当前由本 App 建立的连接所对应的网络；断了或没连时为 null。 */
-    fun connectedNetwork(): Network? = current
+    fun connectedNetwork(): Network? = activeNetwork
 
     /** 当前由本 App 建立的连接的 SSID。 */
-    fun connectedSsid(): String? = currentSsid
+    fun connectedSsid(): String? = activeSsid
 
     /**
      * 申请连接到 [ssid]。
@@ -83,16 +79,16 @@ class WifiConnector(context: Context) {
             override fun onAvailable(network: Network) {
                 if (settled) return
                 settled = true
-                current = network
-                currentSsid = ssid
+                activeNetwork = network
+                activeSsid = ssid
                 main.post { onResult(Result.success(network)) }
             }
 
             override fun onUnavailable() {
                 if (settled) return
                 settled = true
-                current = null
-                currentSsid = null
+                activeNetwork = null
+                activeSsid = null
                 main.post {
                     onResult(Result.failure(IOException("没连上「$ssid」，可能不在范围内或被取消")))
                 }
@@ -101,19 +97,19 @@ class WifiConnector(context: Context) {
             override fun onLost(network: Network) {
                 // 别在 onLost 改 settled —— 连上之后还会丢，那时 settled 已经是 true，
                 // 这里只需要把"当前连接"标记清掉
-                if (current == network) {
-                    current = null
-                    currentSsid = null
+                if (activeNetwork == network) {
+                    activeNetwork = null
+                    activeSsid = null
                 }
             }
         }
-        callback = cb
+        activeCallback = cb
 
         try {
             // 30 秒：系统确认框可能停留一会儿，太短会在用户点确认前就放弃
             manager.requestNetwork(request, cb, CONNECT_TIMEOUT_MS)
         } catch (e: SecurityException) {
-            callback = null
+            activeCallback = null
             // 13+ 是缺「附近的设备」，13 以下是缺定位 —— 提示要说对，否则用户
             // 去权限页找不到该开哪个
             val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -123,23 +119,42 @@ class WifiConnector(context: Context) {
             }
             onResult(Result.failure(IOException(hint)))
         } catch (e: Exception) {
-            callback = null
+            activeCallback = null
             onResult(Result.failure(IOException("连接失败：${e.message}")))
         }
     }
 
     /** 断开并释放。离开页面或 ViewModel 销毁时调。 */
     fun disconnect() {
-        callback?.let { cb ->
+        activeCallback?.let { cb ->
             // 带超时的 requestNetwork 到点会自己解绑，再解一次会抛 IllegalArgumentException
             runCatching { cm?.unregisterNetworkCallback(cb) }
         }
-        callback = null
-        current = null
-        currentSsid = null
+        activeCallback = null
+        activeNetwork = null
+        activeSsid = null
     }
 
     private companion object {
         const val CONNECT_TIMEOUT_MS = 30_000
+
+        /*
+         * 「本 App 建立的那条连接」是**进程级**的事实，不属于某个 WifiConnector 对象。
+         *
+         * 为什么必须做成 static：1.9.0 起可以有多所学校，切学校时 ViewModel 按
+         * `key = "school:sN"` 各自留在 Activity 的 ViewModelStore 里（不销毁），
+         * 于是同一时刻可能存在好几个 WifiConnector 实例。如果连接状态挂在实例上，
+         * 新学校的 connect() 只断得掉自己那条（null），上一所学校那条 specifier
+         * 请求就留在系统里 —— 用户看到的现象是"切了学校，手机还连着上一所的网"。
+         * 进程里同时只可能有一条这样的连接，那就让所有实例看同一份。
+         */
+        @Volatile
+        private var activeCallback: ConnectivityManager.NetworkCallback? = null
+
+        @Volatile
+        private var activeNetwork: Network? = null
+
+        @Volatile
+        private var activeSsid: String? = null
     }
 }

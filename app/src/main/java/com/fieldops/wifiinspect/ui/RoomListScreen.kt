@@ -60,6 +60,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -85,7 +86,9 @@ fun RoomListScreen(
     onAddClass: (String, String) -> Unit,
     onRemoveClass: (RoomInfo) -> Unit,
     onOpenCalendar: () -> Unit,
-    onBackToCurrentWeek: () -> Unit
+    onBackToCurrentWeek: () -> Unit,
+    /** 点标题上的校名（▾）—— 切换学校 / 管理学校都从这个弹层走。 */
+    onOpenSchoolPicker: () -> Unit
 ) {
     val context = LocalContext.current
 
@@ -125,7 +128,8 @@ fun RoomListScreen(
                 onToggleManage = { manageMode = !manageMode },
                 onExport = handleExport,
                 onOpenCalendar = onOpenCalendar,
-                onBackToCurrentWeek = onBackToCurrentWeek
+                onBackToCurrentWeek = onBackToCurrentWeek,
+                onOpenSchoolPicker = onOpenSchoolPicker
             )
 
             when {
@@ -145,9 +149,10 @@ fun RoomListScreen(
 
                 state.classes.isEmpty() -> CenterBox {
                     Text(
-                        "还没有任何班级\n请检查 assets/classes.json",
+                        "这所学校还没有班级\n点年级右侧的「＋」加班级，或点标题退回学校列表",
                         style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
                     )
                 }
 
@@ -218,18 +223,14 @@ fun RoomListScreen(
 }
 
 @Composable
-private fun CenterBox(content: @Composable () -> Unit) {
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { content() }
-}
-
-@Composable
 private fun ListHeader(
     state: InspectionUiState,
     manageMode: Boolean,
     onToggleManage: () -> Unit,
     onExport: () -> Unit,
     onOpenCalendar: () -> Unit,
-    onBackToCurrentWeek: () -> Unit
+    onBackToCurrentWeek: () -> Unit,
+    onOpenSchoolPicker: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
     val done = state.doneCount
@@ -252,12 +253,31 @@ private fun ListHeader(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.Bottom) {
+                // 标题位置给**校名**，不再是「班级巡检」四个字。
+                // App 名字在图标上已经有了，进到这一页之后用户最需要确认的是
+                // "我现在站在哪所学校里" —— 尤其两台设备跑同一所学校、
+                // 或者上午在附属中学下午在本部的时候。带上 ▾ 表示这里能点。
+                Row(
+                    verticalAlignment = Alignment.Bottom,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .clickable(onClick = onOpenSchoolPicker)
+                        .padding(end = 4.dp)
+                ) {
                     Text(
-                        text = "班级巡检",
+                        text = state.school.ifBlank { "班级巡检" },
                         color = scheme.onPrimary,
-                        fontSize = 24.sp,
-                        fontWeight = FontWeight.Bold
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Text(
+                        text = "▾",
+                        color = scheme.onPrimary.copy(alpha = 0.85f),
+                        fontSize = 15.sp,
+                        modifier = Modifier.padding(start = 4.dp, bottom = 3.dp)
                     )
                     // 版本号挂在标题右边。装到手机上之后最常见的疑问就是
                     // "这台机器上是哪个版本"，藏进设置页等于没有

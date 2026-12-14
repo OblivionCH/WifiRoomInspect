@@ -13,7 +13,7 @@ import java.util.Locale
  *
  * 目录结构（全部在 App 私有目录下，卸载即清理，不会污染相册）：
  * ```
- * files/inspection/
+ * files/schools/s1/inspection/          ← 1.9.0 起按学校分目录，见 [SchoolStore]
  *   periods/2026-12-08/                    ← 一个「天」一个目录
  *       manifest.json
  *       G1-01/images/2026-12-08_G1-01.png
@@ -37,9 +37,18 @@ import java.util.Locale
  * - 写方法是 `@Synchronized` 的：`updateRoom` 是「读-改-写」，归档、删图、测速结束
  *   三条路径都会调它，不串行化就会互相覆盖（后写的把先写的状态抹掉）。
  */
-class InspectionStore(private val context: Context) {
+class InspectionStore(
+    private val context: Context,
+    /**
+     * 这所学校的巡检数据根目录（`files/schools/s1/inspection`）。
+     *
+     * 1.9.0 之前是写死的 `files/inspection`：一所学校一个 App，不用挑。
+     * 改成多学校之后由 [SchoolStore.inspectionDirOf] 给 —— 两所学校的同名班级
+     * （都叫「高一1班」）因此各存各的图，不会互相覆盖。
+     */
+    private val rootDir: File
+) {
 
-    private val rootDir: File get() = File(context.filesDir, ROOT_DIR_NAME)
     private val periodsRoot: File get() = File(rootDir, PERIODS_DIR_NAME)
     private val legacyWeeksRoot: File get() = File(rootDir, LEGACY_WEEKS_DIR_NAME)
 

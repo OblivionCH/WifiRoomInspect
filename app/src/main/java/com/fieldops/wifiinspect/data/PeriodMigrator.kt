@@ -1,6 +1,5 @@
 package com.fieldops.wifiinspect.data
 
-import android.content.Context
 import com.fieldops.wifiinspect.util.WeekUtil
 import org.json.JSONObject
 import java.io.File
@@ -29,12 +28,12 @@ import java.util.Locale
  * manifest 再写一遍"，结果一样。
  */
 class PeriodMigrator(
-    private val context: Context,
+    /** 这所学校的巡检数据根目录（`files/schools/s1/inspection`），只在迁移标记上用到。 */
+    private val inspectionDir: File,
     private val store: InspectionStore
 ) {
 
-    private val flagFile: File
-        get() = File(File(context.filesDir, InspectionStore.ROOT_DIR_NAME), FLAG_FILE)
+    private val flagFile: File get() = File(inspectionDir, FLAG_FILE)
 
     /**
      * 需要时执行迁移。返回 true 表示这次真的搬了东西。

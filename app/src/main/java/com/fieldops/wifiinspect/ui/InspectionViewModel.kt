@@ -4,7 +4,10 @@ import android.app.Application
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import com.fieldops.wifiinspect.data.ClassRepository
 import com.fieldops.wifiinspect.data.InspectionStore
 import com.fieldops.wifiinspect.data.NetProbe
@@ -16,6 +19,8 @@ import com.fieldops.wifiinspect.data.RoomInfo
 import com.fieldops.wifiinspect.data.RoomMetaStore
 import com.fieldops.wifiinspect.data.RoomRecord
 import com.fieldops.wifiinspect.data.RoomStatus
+import com.fieldops.wifiinspect.data.SchoolEntry
+import com.fieldops.wifiinspect.data.SchoolStore
 import com.fieldops.wifiinspect.data.ShotRecord
 import com.fieldops.wifiinspect.data.TermAnchor
 import com.fieldops.wifiinspect.data.TermCalendar
@@ -65,8 +70,8 @@ data class InspectionUiState(
     /** 界面上一律显示这个日期（2026-12-01），周次只作为落盘的目录名，不露面。 */
     val dateKey: String = "",
     val classes: List<RoomInfo> = emptyList(),
-    /** 学校名，来自 classes.json 的根节点，会出现在归档截图的标题行里。 */
-    val school: String = ClassRepository.DEFAULT_SCHOOL,
+    /** 校名。来自 `schools.json`（[SchoolStore]），会出现在归档截图的标题行和导出文件名里。 */
+    val school: String = "",
     val manifest: WeekManifest = WeekManifest.empty(""),
     /**
      * 班级 id → 这条记录所在的天 key。
@@ -139,16 +144,33 @@ data class InspectionUiState(
  * 测速过程中的实时速度单独走 [_liveSpeed]：它每 100ms 变一次，
  * 如果塞进 [InspectionUiState] 会让整页跟着重组，指针卡顿。
  */
-class InspectionViewModel(application: Application) : AndroidViewModel(application) {
+class InspectionViewModel(
+    application: Application,
+    /**
+     * 这一份 ViewModel 服务的学校。**构造时固定，之后不再变**。
+     *
+     * 为什么不做成"切学校时改一下字段"：这个类里所有东西（班级清单、某天的 manifest、
+     * 教学周、WiFi 连接）都绑定在一所学校上，改字段就得记住把十几个 StateFlow
+     * 全部重置 —— 漏一个就是"切到新学校，还显示着上一所的周次"。
+     * 让 UI 用 `key(school.id) { ... }` 直接重建整个 ViewModel 更省心，
+     * 代价只是切学校时重新读一次磁盘（几百毫秒，切学校本来就不是高频操作）。
+     */
+    val school: SchoolEntry
+) : AndroidViewModel(application) {
 
-    private val store = InspectionStore(application)
-    private val migrator = PeriodMigrator(application, store)
-    private val classRepository = ClassRepository(application)
-    private val roomMeta = RoomMetaStore(application)
-    private val termCalendar = TermCalendar(application)
+    private val schoolStore = SchoolStore(application)
+    private val inspectionDir = schoolStore.inspectionDirOf(school.id)
+    private val store = InspectionStore(application, inspectionDir)
+    private val migrator = PeriodMigrator(inspectionDir, store)
+    private val classRepository = ClassRepository(schoolStore.classesFileOf(school.id))
+    private val roomMeta = RoomMetaStore(inspectionDir)
+    private val termCalendar = TermCalendar(inspectionDir)
     private val wifiConnector = WifiConnector(application)
 
-    private val _state = MutableStateFlow(InspectionUiState())
+    // 校名一开始就有（来自注册表，不用读磁盘），直接带进初始状态 ——
+    // 否则列表页顶部会先闪一下空白标题
+    private val _state = MutableStateFlow(InspectionUiState(school = school.name))
+
     val state: StateFlow<InspectionUiState> = _state.asStateFlow()
 
     private val _liveSpeed = MutableStateFlow(0.0)
@@ -173,7 +195,6 @@ class InspectionViewModel(application: Application) : AndroidViewModel(applicati
                     // 一次性把老结构（weeks/）搬到新结构（periods/）。幂等，迁过就直接返回
                     migrator.migrateIfNeeded()
                     val classes = classRepository.load()
-                    val school = classRepository.schoolName()
                     // 读的是**本周聚合**，不是单天 —— 周一测的班周二打开还得在
                     val snapshot = PeriodAggregator.aggregate(store, week)
                     val wifi = WifiStateHelper.read(getApplication())
@@ -181,10 +202,10 @@ class InspectionViewModel(application: Application) : AndroidViewModel(applicati
                     val ssidMap = roomMeta.loadWithMigration(store)
                     val daysWithData = store.daysWithManifest()
                     val termAnchor = termCalendar.load()
-                    Loaded(classes, school, snapshot, wifi, ssidMap, daysWithData, termAnchor)
+                    Loaded(classes, snapshot, wifi, ssidMap, daysWithData, termAnchor)
                 }
             }
-            result.onSuccess { (classes, school, snapshot, wifi, ssidMap, daysWithData, termAnchor) ->
+            result.onSuccess { (classes, snapshot, wifi, ssidMap, daysWithData, termAnchor) ->
                 val days = WeekUtil.daysOfWeek(week)
                 _state.update {
                     it.copy(
@@ -199,7 +220,7 @@ class InspectionViewModel(application: Application) : AndroidViewModel(applicati
                         termAnchor = termAnchor,
                         termWeekNo = termWeekNoOf(week, termAnchor),
                         classes = classes,
-                        school = school,
+                        school = school.name,
                         manifest = snapshot.manifest,
                         dayOfRoom = snapshot.dayOfRoom,
                         wifi = mergeWifi(wifi),
@@ -753,8 +774,9 @@ class InspectionViewModel(application: Application) : AndroidViewModel(applicati
                         PeriodSnapshot(week, snapshot.manifest, snapshot.dayOfRoom),
                         snapshot.classes,
                         // 文件名带上教学周号 —— 学校拿到 zip 第一眼要的是"第几周"，
-                        // 不是"哪一天导的"
-                        snapshot.termWeekNo
+                        // 不是"哪一天导的"；再带上校名，管多所学校时才分得清
+                        snapshot.termWeekNo,
+                        snapshot.school
                     )
                 }
             }
@@ -800,12 +822,29 @@ class InspectionViewModel(application: Application) : AndroidViewModel(applicati
         wifiConnector.disconnect()
         super.onCleared()
     }
+
+    companion object {
+        /**
+         * 带学校参数的工厂。给 `viewModel(factory = InspectionViewModel.factory(school))` 用。
+         *
+         * 外面必须套 `key(school.id) { ... }`——**工厂本身不会让 Compose 重建 ViewModel**，
+         * ViewModelStore 认的是 key。不套的话切学校是"参数换了、对象没换"，
+         * 界面还连着上一所学校的数据。
+         */
+        fun factory(school: SchoolEntry): ViewModelProvider.Factory = viewModelFactory {
+            initializer {
+                val app = requireNotNull(
+                    this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY]
+                ) { "缺少 Application，无法创建 InspectionViewModel" }
+                InspectionViewModel(app, school)
+            }
+        }
+    }
 }
 
 /** reload() 一次 IO 读回来的东西，省得拆成多次 withContext。 */
 private data class Loaded(
     val classes: List<RoomInfo>,
-    val school: String,
     val snapshot: PeriodSnapshot,
     val wifi: WifiState,
     val ssidMap: Map<String, String>,
