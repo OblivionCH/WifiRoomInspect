@@ -239,34 +239,30 @@ private fun PickerTile(
 ) {
     val scheme = MaterialTheme.colorScheme
     val done = TileLabeling.isDone(record)
-    val testedOnly = TileLabeling.isTestedOnly(record)
+    // 八档结论，和主页、状态图同一份判定
+    val verdict = TileLabeling.verdict(record, expectedSsid, currentSsid)
 
     // 选中的格子直接反白（主色底 + onPrimary 字），比只描一圈边好认得多 ——
     // 48 格里找"我在哪"，扫一眼颜色就够了，不用去比描边粗细
-    val container = when {
-        selected -> scheme.primary
-        done -> scheme.primaryContainer
-        testedOnly -> scheme.tertiaryContainer
-        else -> scheme.surface
-    }
-    val contentColor = when {
-        selected -> scheme.onPrimary
-        done -> scheme.onPrimaryContainer
-        testedOnly -> scheme.onTertiaryContainer
-        else -> scheme.onSurface
-    }
+    val colors = tileColors(verdict)
+    val container = if (selected) scheme.primary else colors.container
+    val contentColor = if (selected) scheme.onPrimary else colors.content
 
     // 副标题优先显示这个班绑的 WiFi 名，和主页格子完全一致 —— 一致不是为了好看，
     // 是为了"在哪儿看都是同一个答案"：现场在两个地方看到不同的东西，第一反应是
-    // 其中一处坏了。没记过（还没测过）才退回状态文字。
+    // 其中一处坏了。有异常时让位给异常文字。
     // 规则和状态文字都在 [TileLabeling] 里，主页和状态图用的是同一份
-    val subtitle = TileLabeling.subtitleOf(expectedSsid, TileLabeling.statusTextOf(record))
-    val ssidMatched = TileLabeling.isSsidMatched(expectedSsid, currentSsid)
+    val subtitle = TileLabeling.subtitleOf(
+        expectedSsid = expectedSsid,
+        verdict = verdict,
+        statusText = TileLabeling.statusTextOf(record, verdict)
+    )
+    val highlight = TileLabeling.highlight(verdict, expectedSsid, currentSsid)
 
     // 和当前连着的 WiFi 一致就用主色标出来。但选中格本身就是主色底，
     // 再用主色写字等于看不见 —— 那种情况退回 onPrimary。
     // 不做"不一致就标红"：连着别的班时 47 个格子全红，反而看不出重点
-    val subtitleColor = if (ssidMatched && !selected) {
+    val subtitleColor = if (highlight && !selected) {
         scheme.primary
     } else {
         contentColor.copy(alpha = 0.8f)
@@ -304,7 +300,7 @@ private fun PickerTile(
                 text = subtitle,
                 fontSize = 10.sp,
                 // 一致时加粗：SSID 一长就省略号截断，光靠颜色在小字号上不够明显
-                fontWeight = if (ssidMatched) FontWeight.Medium else FontWeight.Normal,
+                fontWeight = if (highlight) FontWeight.Medium else FontWeight.Normal,
                 color = subtitleColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis

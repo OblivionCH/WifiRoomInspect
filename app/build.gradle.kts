@@ -15,8 +15,8 @@ android {
         applicationId = "com.fieldops.wifiinspect"
         minSdk = 26          // Android 8.0+，覆盖绝大多数在用设备
         targetSdk = 35
-        versionCode = 29
-        versionName = "1.9.1"
+        versionCode = 30
+        versionName = "1.10.0"
     }
 
     buildTypes {
@@ -67,6 +67,17 @@ dependencies {
 
     // 纯 JVM 单元测试：周算法、教学周、班序这些纯逻辑不该只能靠真机试
     testImplementation("junit:junit:4.13.2")
+    /**
+     * 真版 `org.json`，**只给单元测试用**。
+     *
+     * `android.jar` 里那份是空壳（每个方法都抛 "not mocked"），所以测试进程里
+     * 解析不了 JSON —— 这也是为什么清单读写、manifest 读写一直没测。
+     * 加这一行之后，`ClassRepository` 的「v1 老格式能不能读成 v2」这种
+     * 一旦读错就会丢光班级清单的地方，终于能在本机跑用例验证。
+     *
+     * 只在 testImplementation，不进 APK。
+     */
+    testImplementation("org.json:json:20231013")
 }
 
 /**

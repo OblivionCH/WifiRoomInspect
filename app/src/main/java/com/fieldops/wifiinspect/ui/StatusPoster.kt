@@ -373,9 +373,16 @@ private fun PosterTile(
     modifier: Modifier = Modifier
 ) {
     val done = TileLabeling.isDone(record)
-    val testedOnly = TileLabeling.isTestedOnly(record)
-    val colors = tileColors(done, testedOnly)
-    val subtitle = TileLabeling.subtitleOf(expectedSsid, TileLabeling.statusTextOf(record))
+    // 结论和屏幕上同一份判定。这里**不传当前 SSID**：图是静态的、给群里人看的，
+    // 生成这张图那台手机当时连着哪个网，对看的人没有意义，反而会把每个格子
+    // 都标成"串网"。要看绑定值，副标题里已经写着 SSID 了
+    val verdict = TileLabeling.verdict(record, expectedSsid, currentSsid = null)
+    val colors = tileColors(verdict)
+    val subtitle = TileLabeling.subtitleOf(
+        expectedSsid = expectedSsid,
+        verdict = verdict,
+        statusText = TileLabeling.statusTextOf(record, verdict)
+    )
     Column(
         modifier = modifier
             .height(TILE_HEIGHT)

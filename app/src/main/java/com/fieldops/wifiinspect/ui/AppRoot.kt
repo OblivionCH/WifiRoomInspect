@@ -228,6 +228,9 @@ private fun SchoolApp(
                 showCalendar = true
             },
             onBackToCurrentWeek = vm::backToCurrentWeek,
+            onPreviewCodes = vm::previewCodes,
+            onApplyCodes = vm::applyCodePlan,
+            onDismissCodes = vm::dismissCodePlan,
             onOpenSchoolPicker = { showSchoolPicker = true }
         )
 
@@ -287,6 +290,7 @@ private fun SchoolApp(
             onRunNetTest = { vm.runNetTest(selectedRoom) },
             onCancelNetTest = vm::cancelNetTest,
             onRefreshWifi = vm::refreshWifi,
+            onToggleNoSignal = { vm.toggleNoSignal(selectedRoom) },
             imageFileOf = { fileName -> vm.imageFile(selectedRoom, fileName) }
         )
 

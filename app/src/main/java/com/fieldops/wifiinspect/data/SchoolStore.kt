@@ -126,7 +126,7 @@ class SchoolStore(private val context: Context) {
 
         // 先写 classes.json 再进注册表：反过来的话，用户可能在
         // 「学校已存在、清单还没写」的瞬间点进去，看到空列表还以为学校建坏了
-        writeSeedClasses(classesFileOf(id), SchoolRules.gradesOf(template))
+        ClassRepository.seed(classesFileOf(id), template)
 
         val entry = SchoolEntry(
             id = id,
@@ -350,42 +350,7 @@ class SchoolStore(private val context: Context) {
             ?: emptyList()
     }
 
-    /** 按模板铺 classes.json。格式和 [ClassRepository] 读的是同一套。 */
-    private fun writeSeedClasses(target: File, plans: List<GradePlan>) {
-        val grades = JSONArray()
-        plans.forEach { plan ->
-            val classes = JSONArray()
-            for (seq in 1..plan.count) {
-                classes.put(
-                    JSONObject().apply {
-                        put("seq", seq)
-                        put("label", "${seq}班")
-                        put("id", String.format(Locale.US, "%s-%02d", plan.prefix, seq))
-                    }
-                )
-            }
-            grades.put(
-                JSONObject().apply {
-                    put("name", plan.name)
-                    put("prefix", plan.prefix)
-                    put("nextSeq", plan.count + 1)
-                    put("classes", classes)
-                }
-            )
-        }
-        val root = JSONObject().apply {
-            put("version", 1)
-            put("grades", grades)
-        }
-        target.parentFile?.mkdirs()
-        val tmp = File(target.parentFile, "${target.name}.tmp")
-        tmp.writeText(root.toString(2), Charsets.UTF_8)
-        if (!tmp.renameTo(target)) {
-            target.writeText(root.toString(2), Charsets.UTF_8)
-            tmp.delete()
-        }
-    }
-
+    /** 按模板铺 classes.json。1.10.0 起交给 [ClassRepository.seed] —— 它同时会把班号写成编码。 */
     companion object {
         private const val REGISTRY_FILE = "schools.json"
         private const val SCHOOLS_DIR_NAME = "schools"

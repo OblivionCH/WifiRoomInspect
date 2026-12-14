@@ -9,6 +9,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.fieldops.wifiinspect.data.ClassMigration
 import com.fieldops.wifiinspect.data.ClassRepository
 import com.fieldops.wifiinspect.data.InspectionStore
 import com.fieldops.wifiinspect.data.ImageExporter
@@ -19,6 +20,7 @@ import com.fieldops.wifiinspect.data.PeriodSnapshot
 import com.fieldops.wifiinspect.data.ProbeStage
 import com.fieldops.wifiinspect.data.RoomInfo
 import com.fieldops.wifiinspect.data.RoomMetaStore
+import com.fieldops.wifiinspect.data.RoomMarks
 import com.fieldops.wifiinspect.data.RoomRecord
 import com.fieldops.wifiinspect.data.RoomStatus
 import com.fieldops.wifiinspect.data.SchoolEntry
@@ -118,7 +120,14 @@ data class InspectionUiState(
      * 刚生成的状态图。和 [exported] 分开是因为 UI 的处理方式不同：
      * zip 走 `shareZip`，图走 `shareImage`（MIME 不一样，微信对两者的处理也不同）。
      */
-    val postedImage: ImageExporter.Result? = null
+    val postedImage: ImageExporter.Result? = null,
+    /**
+     * 班号编码的迁移预览。非空时界面弹一张"哪些班要改、改成什么"的表。
+     *
+     * 算好放在状态里而不是让界面自己算：一眼看不完四十八行，用户很可能一边看一边
+     * 上下滑，中途状态一变（归档了某个班）就重算一次、列表跳动会让人以为点错了。
+     */
+    val codePlan: ClassMigration.Plan? = null
 ) {
     val totalCount: Int get() = classes.size
     val doneCount: Int get() = classes.count { manifest.rooms[it.id]?.done == true }
@@ -372,20 +381,19 @@ class InspectionViewModel(
 
     // ---------------------------------------------------------------- 班级管理
 
+    /**
+     * 加一个班。[label] 可以直接填班号编码（`2517`）、只填序号（`17`，会按这个年级
+     * 当前的入学年补成编码），或者填「实验班」这种非编码名字 —— 翻译规则在
+     * [ClassRepository.addClass] 里，判重也是它做（同年级同班号才算重）。
+     */
     fun addClass(grade: String, label: String) {
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    val finalLabel = label.trim()
-                    if (finalLabel.isNotEmpty() && classRepository.labelExists(grade, finalLabel)) {
-                        throw IllegalStateException("「$grade $finalLabel」已经在清单里了")
-                    }
-                    classRepository.addClass(grade, finalLabel) to finalLabel
-                }
+                runCatching { classRepository.addClass(grade, label) }
             }
-            result.onSuccess { (classes, finalLabel) ->
+            result.onSuccess { added ->
                 _state.update {
-                    it.copy(classes = classes, message = "已添加 $grade ${finalLabel.ifBlank { "新班级" }}")
+                    it.copy(classes = added.classes, message = "已添加 ${added.room.fullName}")
                 }
             }.onFailure { error ->
                 _state.update { it.copy(message = "添加失败：${error.message}") }
@@ -409,6 +417,106 @@ class InspectionViewModel(
     }
 
     // ---------------------------------------------------------------- 巡检操作
+
+    /**
+     * 标记 / 取消「连不上 WiFi」。
+     *
+     * 为什么需要人工点这一下：手机连不上这个班的 AP 时，**测速根本开不了**，
+     * 也就不会留下任何记录 —— 那一周它在数据里跟"还没测"长得一模一样。
+     * 这个标记是唯一能把"没信号"和"没来得及测"分开的东西。
+     *
+     * 测速成功后会自动撤掉（能测出结论就说明连上了），所以只需要手工加。
+     */
+    fun toggleNoSignal(room: RoomInfo) {
+        val current = _state.value
+        if (current.week.isEmpty() || !current.isCurrentWeek) return
+        viewModelScope.launch {
+            var marking = false
+            val result = runCatching {
+                writeThenAggregate(current.week) {
+                    store.updateRoom(current.today, room.id, room.grade) { rec ->
+                        marking = rec.mark != RoomMarks.NO_SIGNAL
+                        rec.copy(mark = if (marking) RoomMarks.NO_SIGNAL else null)
+                    }
+                }
+            }
+            result.onSuccess { snapshot ->
+                _state.update {
+                    it.copy(
+                        manifest = snapshot.manifest,
+                        dayOfRoom = snapshot.dayOfRoom,
+                        message = if (marking) {
+                            "${room.labelDisplay} 标记为无信号，本周不再提醒"
+                        } else {
+                            "已取消 ${room.labelDisplay} 的无信号标记"
+                        }
+                    )
+                }
+            }.onFailure { error ->
+                _state.update { it.copy(message = "标记失败：${error.message}") }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- 班号编码
+
+    /**
+     * 算一遍「老班号 → 班号编码」的转换方案，摆出来给人看。
+     *
+     * 不改任何东西。用户确认后走 [applyCodePlan]。
+     */
+    fun previewCodes() {
+        viewModelScope.launch {
+            val plan = withContext(Dispatchers.IO) {
+                runCatching {
+                    ClassMigration.plan(
+                        rooms = classRepository.entries(),
+                        today = LocalDate.now(),
+                        gradeNames = classRepository.gradeNames()
+                    )
+                }
+            }
+            plan.onSuccess {
+                _state.update { state ->
+                    state.copy(
+                        codePlan = it,
+                        message = if (it.hasWork) {
+                            "${it.convertible} 个班可以转成班号编码"
+                        } else {
+                            "没有需要转的班号了"
+                        }
+                    )
+                }
+            }.onFailure { error ->
+                _state.update { it.copy(message = "生成预览失败：${error.message}") }
+            }
+        }
+    }
+
+    /** 应用预览里的转换。**只改显示名，班级 id 一个都不动**（截图文件名指着它）。 */
+    fun applyCodePlan() {
+        val plan = _state.value.codePlan ?: return
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { classRepository.applyCodes(plan.changes) }
+            }
+            result.onSuccess { classes ->
+                _state.update {
+                    it.copy(
+                        classes = classes,
+                        codePlan = null,
+                        message = "${plan.convertible} 个班的班号已换成编码"
+                    )
+                }
+            }.onFailure { error ->
+                _state.update { it.copy(message = "转换失败：${error.message}") }
+            }
+        }
+    }
+
+    fun dismissCodePlan() {
+        _state.update { it.copy(codePlan = null) }
+    }
 
     /** 进入班级详情时以磁盘为准校正一次截图列表。 */
     fun refreshRoom(room: RoomInfo) {
@@ -520,6 +628,9 @@ class InspectionViewModel(
                 //
                 // 以连接回调里的 SSID 为准 —— 那才是这次测速真正走的链路
                 val observedSsid = wifiConnector.connectedSsid() ?: _state.value.wifi.ssid
+                // 信号强度顺手记下来：测出"慢"的时候，-55dBm 和 -88dBm 是两种完全
+                // 不同的病因（一个查负载、一个查覆盖），事后没有这个数值就只能重跑一趟
+                val observedRssi = _state.value.wifi.rssi
                 val (rememberedSsidMap, snapshot) = withContext(Dispatchers.IO) {
                     val map = if (observedSsid != null && _state.value.ssidMap[room.id] == null) {
                         runCatching { roomMeta.setExpectedSsid(room.id, observedSsid) }.getOrNull()
@@ -531,8 +642,11 @@ class InspectionViewModel(
                     val snap = runCatching {
                         store.updateRoom(today, room.id, room.grade) { rec ->
                             rec.copy(
-                                net = r.toSnapshot(),
-                                status = if (r.normal) RoomStatus.NORMAL.name else RoomStatus.ABNORMAL.name
+                                net = r.toSnapshot().copy(rssi = observedRssi),
+                                status = if (r.normal) RoomStatus.NORMAL.name else RoomStatus.ABNORMAL.name,
+                                // 能测出结果就说明连得上 AP，「无信号」这个人工标记
+                                // 必须自动撤掉 —— 留着会盖过刚测出来的真实结论
+                                mark = null
                             )
                         }
                         PeriodAggregator.aggregate(store, _state.value.week.ifEmpty { week })

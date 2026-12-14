@@ -136,4 +136,26 @@ object SchoolRules {
         // 因为没有"年级"这一行可点），也不会假装知道用户学校长什么样
         SchoolTemplate.BLANK -> listOf(GradePlan("班级", "C1", 1))
     }
+
+    /** 学段的年级名表，**顺序即年级顺序**（第 1 个就是入学那一年）。 */
+    fun gradeNamesOf(template: SchoolTemplate): List<String> =
+        gradesOf(template).map { it.name }
+
+    /**
+     * 从一批年级名反推学段。
+     *
+     * 只给 1.9.x 的老 `classes.json` 用 —— 那个格式里没存学段，只有年级名。
+     * 反推不出来的（年级名千奇百怪，比如手改成「A 部」）落到 [SchoolTemplate.BLANK]，
+     * 年级名表只剩一个「班级」，此时排序会把这些班归到最后一档，但**分组标题仍然用
+     * 清单里原本的名字** —— 反推只影响顺序，不影响显示。
+     */
+    fun templateOf(gradeNames: Collection<String>): SchoolTemplate {
+        val names = gradeNames.map { it.trim() }.filter { it.isNotEmpty() }
+        return when {
+            names.any { it.contains("高") } -> SchoolTemplate.SENIOR
+            names.any { it.contains("初") } -> SchoolTemplate.JUNIOR
+            names.any { it in PRIMARY_GRADE_NAMES || it.contains("年级") } -> SchoolTemplate.PRIMARY
+            else -> SchoolTemplate.BLANK
+        }
+    }
 }

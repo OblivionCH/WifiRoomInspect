@@ -25,7 +25,15 @@ data class WifiState(
     val connected: Boolean = false,
     val ssid: String? = null,
     val needsPermission: Boolean = false,
-    val locationOff: Boolean = false
+    val locationOff: Boolean = false,
+    /**
+     * 信号强度（dBm，负值，越接近 0 越强）。
+     *
+     * 1.10.0 加的：只用来**打标记**（低于 -80 提示"信号弱"），不参与"正常/不正常"
+     * 的判定 —— 能测出合格的速度就说明这个信号够用，按 dBm 判红只会让一堆
+     * 实际没问题的班标黄。读不到就是 null（没有定位权限时读不到）。
+     */
+    val rssi: Int? = null
 )
 
 /**
@@ -63,7 +71,8 @@ object WifiStateHelper {
             connected = true,
             ssid = ssid,
             needsPermission = false,
-            locationOff = locationOff
+            locationOff = locationOff,
+            rssi = runCatching { readRssi(context, caps) }.getOrNull()
         )
     }
 
@@ -133,6 +142,22 @@ object WifiStateHelper {
     @RequiresApi(Build.VERSION_CODES.Q)
     private fun ssidFromCapabilities(caps: NetworkCapabilities?): String? =
         runCatching { normalize((caps?.transportInfo as? WifiInfo)?.ssid) }.getOrNull()
+
+    /**
+     * 信号强度。和 SSID 一样走两条路：网络能力对象优先，老接口兜底。
+     *
+     * [WifiInfo.getRssi] 在 API 31 起被标成 deprecated（官方建议用
+     * `calculateSignalLevel` 换算格子数），但**原始 dBm 值只有它给** ——
+     * 换算成 0~4 格之后就没法判断"到底 -70 还是 -90"了，而排障要的正是这个数。
+     */
+    @Suppress("DEPRECATION")
+    private fun readRssi(context: Context, caps: NetworkCapabilities?): Int? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            (caps?.transportInfo as? WifiInfo)?.rssi?.let { return it }
+        }
+        val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        return wm?.connectionInfo?.rssi
+    }
 
     /** 系统在没权限 / 定位关闭 / 没连上时统一返回 `<unknown ssid>`，当成读不到处理。 */
     private fun normalize(raw: String?): String? {

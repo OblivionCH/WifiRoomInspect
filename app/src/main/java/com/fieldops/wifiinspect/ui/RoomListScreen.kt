@@ -17,17 +17,22 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items as listItems
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -68,6 +73,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.fieldops.wifiinspect.data.ClassMigration
+import com.fieldops.wifiinspect.data.GradeRules
 import com.fieldops.wifiinspect.data.RoomInfo
 import com.fieldops.wifiinspect.data.RoomRecord
 
@@ -92,6 +99,11 @@ fun RoomListScreen(
     onRemoveClass: (RoomInfo) -> Unit,
     onOpenCalendar: () -> Unit,
     onBackToCurrentWeek: () -> Unit,
+    /** 算一遍班号编码的迁移方案（只算不改），结果放 state.codePlan。 */
+    onPreviewCodes: () -> Unit,
+    /** 确认迁移：按 state.codePlan 里的方案改班号。 */
+    onApplyCodes: () -> Unit,
+    onDismissCodes: () -> Unit,
     /** 点标题上的校名（▾）—— 切换学校 / 管理学校都从这个弹层走。 */
     onOpenSchoolPicker: () -> Unit
 ) {
@@ -194,7 +206,8 @@ fun RoomListScreen(
                     onAdd = { grade -> addTarget = grade },
                     onEnterManage = { manageMode = true },
                     onExitManage = { manageMode = false },
-                    onDelete = { room -> deleteTarget = room }
+                    onDelete = { room -> deleteTarget = room },
+                    onPreviewCodes = onPreviewCodes
                 )
             }
         }
@@ -210,8 +223,13 @@ fun RoomListScreen(
 
     addTarget?.let { grade ->
         val suggested = remember(grade, state.classes) {
+            // 编码班号要取**后两位**（2601 → 1），不能整串当数字用 ——
+            // 否则 2601 被当成「第 2601 班」，建议出来的永远是「1班」
             val used = state.classesOf(grade)
-                .mapNotNull { TRAILING_DIGITS.find(it.label.removeSuffix("班").trim())?.value?.toIntOrNull() }
+                .mapNotNull { room ->
+                    GradeRules.parse(room.label)?.classNo
+                        ?: TRAILING_DIGITS.find(room.label.removeSuffix("班").trim())?.value?.toIntOrNull()
+                }
                 .toSet()
             // 找**最小空缺**，不是 max+1。删了 5 班再加回来，默认就填「5班」，
             // 加完正好落回第 5 格 —— max+1 会建议「17班」，逼用户自己想起 5 这个洞
@@ -249,6 +267,16 @@ fun RoomListScreen(
             dismissButton = {
                 TextButton(onClick = { deleteTarget = null }) { Text("取消") }
             }
+        )
+    }
+
+    // 班号编码的预览表。方案放在 state 里而不是这里 remember：
+    // 一眼看不完四十八行，用户上下滑的这几秒里状态一变就重算，列表会跳
+    state.codePlan?.let { plan ->
+        CodePlanDialog(
+            plan = plan,
+            onConfirm = onApplyCodes,
+            onDismiss = onDismissCodes
         )
     }
 }
@@ -494,6 +522,7 @@ private fun ProgressBar(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ClassGrid(
     state: InspectionUiState,
@@ -502,7 +531,8 @@ private fun ClassGrid(
     onAdd: (String) -> Unit,
     onEnterManage: () -> Unit,
     onExitManage: () -> Unit,
-    onDelete: (RoomInfo) -> Unit
+    onDelete: (RoomInfo) -> Unit,
+    onPreviewCodes: () -> Unit
 ) {
     val grades = remember(state.classes) { state.classes.map { it.grade }.distinct() }
 
@@ -524,6 +554,13 @@ private fun ClassGrid(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        // 班号编码只在管理模式下露出来：它是"整理清单"的动作，不该占着日常巡检的注意力
+        if (manageMode) {
+            item(key = "codes", span = { GridItemSpan(maxLineSpan) }) {
+                CodeBanner(onClick = onPreviewCodes)
+            }
+        }
+
         grades.forEach { grade ->
             item(
                 key = "grade-$grade",
@@ -551,14 +588,20 @@ private fun ClassGrid(
         }
 
         item(key = "legend", span = { GridItemSpan(maxLineSpan) }) {
-            Row(
+            // 1.10.0 起了八档结论，一排放不下 —— 用 FlowRow 让它自己折行，
+            // 而不是硬塞一行被挤成省略号。颜色只表达"要不要现在去现场"，
+            // 具体是哪一档看格子第二行的字
+            FlowRow(
                 Modifier.padding(top = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                LegendItem(MaterialTheme.colorScheme.surface, "待巡检")
-                LegendItem(MaterialTheme.colorScheme.tertiaryContainer, "已测 · 待归档")
                 LegendItem(MaterialTheme.colorScheme.primaryContainer, "已完成")
+                LegendItem(MaterialTheme.colorScheme.secondaryContainer, "网络差")
+                LegendItem(MaterialTheme.colorScheme.errorContainer, "连不上 / 串网")
+                LegendItem(MaterialTheme.colorScheme.surfaceVariant, "无信号")
+                LegendItem(MaterialTheme.colorScheme.tertiaryContainer, "已测 / 已归档 · 差一步")
+                LegendItem(MaterialTheme.colorScheme.surface, "待巡检")
             }
         }
 
@@ -582,10 +625,125 @@ private fun ClassGrid(
     }
 }
 
+/**
+ * 管理模式下那条「班号编码」横幅。
+ *
+ * 放在管理模式而不是常驻按钮：这是**一学期做一次**的整理动作，
+ * 常驻在头上会天天问"我要不要点它"。
+ */
+@Composable
+private fun CodeBanner(onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(scheme.tertiaryContainer)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "班号编码",
+            style = MaterialTheme.typography.labelLarge,
+            color = scheme.onTertiaryContainer,
+            fontWeight = FontWeight.Bold
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = "把「1班」换成 2601，年级按入学年自动推",
+            style = MaterialTheme.typography.labelSmall,
+            color = scheme.onTertiaryContainer.copy(alpha = 0.85f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            text = "预览 ›",
+            style = MaterialTheme.typography.labelMedium,
+            color = scheme.onTertiaryContainer,
+            fontWeight = FontWeight.Medium
+        )
+    }
+}
+
+/**
+ * 迁移预览。
+ *
+ * 一次改四十八个班的显示名，所以**先把"谁改成什么"摆出来**再让人点确认。
+ * 列表限高，但能滚动看完每一行；转不了的（实验班、重复）一起列出来并说明原因，
+ * 而不是悄悄跳过 —— 用户看到"只转了 45 个"时必须能对上少的那 3 个是谁。
+ */
+@Composable
+private fun CodePlanDialog(
+    plan: ClassMigration.Plan,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("班号编码预览") },
+        text = {
+            Column {
+                Text(
+                    text = "会改 ${plan.convertible} 个班，保留 ${plan.kept} 个。" +
+                        "只改显示名，已归档的截图和记录不受影响。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(8.dp))
+                LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                    listItems(items = plan.rows, key = { it.id }) { row ->
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = row.grade,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = scheme.onSurfaceVariant,
+                                modifier = Modifier.width(46.dp)
+                            )
+                            Text(
+                                text = row.from,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = scheme.onSurface
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            if (row.to != null) {
+                                Text(
+                                    text = "→ ${row.to}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = scheme.primary,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            } else {
+                                Text(
+                                    text = row.note.orEmpty(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = scheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm, enabled = plan.hasWork) {
+                Text(if (plan.hasWork) "转换 ${plan.convertible} 个" else "没有可转的")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        }
+    )
+}
+
 /** 三态图例的小色块 + 文字。 */
 @Composable
-private fun LegendItem(color: Color, label: String) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
+private fun LegendItem(color: Color, label: String) {    Row(verticalAlignment = Alignment.CenterVertically) {
         Box(
             Modifier
                 .size(11.dp)
@@ -650,25 +808,29 @@ private fun ClassTile(
 ) {
     val scheme = MaterialTheme.colorScheme
     val done = TileLabeling.isDone(record)
-    // 测过网络但还没归档 —— 这是最容易漏的一步，单独给一个中间态
-    val testedOnly = TileLabeling.isTestedOnly(record)
+    // 结论八档，判定在 RoomVerdicts（纯逻辑、有单测），这里只管怎么画
+    val verdict = TileLabeling.verdict(record, expectedSsid, currentSsid)
 
-    // 三态配色和状态图共用一份（TileLabeling.kt），改配色不会只改一处
-    val colors = tileColors(done, testedOnly)
+    // 配色和状态图共用一份（TileLabeling.kt），改配色不会只改一处
+    val colors = tileColors(verdict)
     val container = colors.container
     val contentColor = colors.content
     val borderColor = colors.border
 
     // 副标题优先显示这个班的 WiFi 名 —— 站在教室门口就能核对"我连的是不是这个班"，
-    // 不用点进去才知道。没有记录（还没测过）就退回状态文字。
+    // 不用点进去才知道。有异常时让位给异常文字（格子只有一行十号字）。
     // 1.7.0 起来自 ssidMap（班级级），不再是周期记录里的字段。
     // 规则和标色都在 [TileLabeling] 里，切换弹层和状态图用的是同一份，别再各写一遍
-    val ssidMatched = TileLabeling.isSsidMatched(expectedSsid, currentSsid)
+    val highlight = TileLabeling.highlight(verdict, expectedSsid, currentSsid)
 
-    val subtitle = TileLabeling.subtitleOf(expectedSsid, TileLabeling.statusTextOf(record))
+    val subtitle = TileLabeling.subtitleOf(
+        expectedSsid = expectedSsid,
+        verdict = verdict,
+        statusText = TileLabeling.statusTextOf(record, verdict)
+    )
     // 和当前连着的 WiFi 一致就用主色标出来。不做"不一致就标红" ——
     // 连着别的班时 47 个格子全红，反而看不出重点
-    val subtitleColor = TileLabeling.subtitleColor(ssidMatched, contentColor, scheme.primary)
+    val subtitleColor = TileLabeling.subtitleColor(highlight, contentColor, scheme.primary)
 
     Box(
         modifier = Modifier
@@ -713,7 +875,7 @@ private fun ClassTile(
                 style = MaterialTheme.typography.labelSmall,
                 color = subtitleColor,
                 fontSize = 10.sp,
-                fontWeight = if (ssidMatched) FontWeight.Medium else FontWeight.Normal,
+                fontWeight = if (highlight) FontWeight.Medium else FontWeight.Normal,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -806,7 +968,8 @@ private fun AddClassDialog(
         text = {
             Column {
                 Text(
-                    text = "班级名会显示在格子大字上，比如「17 班」。",
+                    text = "填班号：已经用编码的年级填「17」会自动补成 2517；" +
+                        "没迁移的年级填「17」就是「17 班」。",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

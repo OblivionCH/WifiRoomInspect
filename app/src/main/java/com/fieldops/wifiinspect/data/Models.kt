@@ -21,16 +21,20 @@ data class RoomInfo(
     val id: String
 ) {
     /**
-     * 显示用的班级名，数字班号中间补一个空格：「1班」→「1 班」。
+     * 显示用的班级名。
      *
      * 只影响显示，[label] 本身和落盘的数据都不动 —— 名字里的空格要是进了
      * 文件名或 JSON 键，以后想按班号排序、按班号匹配就得先清洗一遍。
-     * 非数字的班名（比如「实验班」）原样返回，不会被拆成「实验 班」。
+     *
+     * 1.10.0 起班号可能是编码（`2601`）：三位的纯数字是**完整写法**，
+     * 再加「班」会变成「2601 班」。所以只有一到两位的序号（`1`）才补成「1 班」，
+     * 非数字的班名（「实验班」）原样返回。
      */
     val labelDisplay: String
         get() {
             val core = label.removeSuffix("班").trim()
-            return if (core.isNotEmpty() && core.all { it.isDigit() }) "$core 班" else label
+            if (core.isEmpty() || core.any { !it.isDigit() }) return label
+            return if (core.length >= 3) label else "$core 班"
         }
 
     /** 完整显示名，例如「高一 1 班」。 */
@@ -87,13 +91,19 @@ data class ShotRecord(
  * 1.4.0 去掉了上传速度：国内的公开测速端点里，愿意收数据的基本只有境外节点，
  * 测出来的是学校国际出口的带宽，跟这个班 WiFi 好不好没关系，留着只会误导。
  * 旧数据里的 upMbps 读出来直接忽略，不报错。
+ *
+ * 1.10.0 加了 [rssi]（信号强度）：连上 AP 时顺手就有，不额外花时间，
+ * 排障时"测出来慢"和"信号只有 -85dBm"是完全两回事。旧数据里没有这个字段，
+ * 读出来是 null，不参与判定。
  */
 data class NetSnapshot(
     val latencyMs: Long? = null,
     val downMbps: Double? = null,
     val online: Boolean = false,
     val normal: Boolean = false,
-    val testedAt: Long = 0L
+    val testedAt: Long = 0L,
+    /** 测速那一刻的信号强度（dBm）。负值，越接近 0 越强。 */
+    val rssi: Int? = null
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("latencyMs", latencyMs ?: JSONObject.NULL)
@@ -101,6 +111,7 @@ data class NetSnapshot(
         put("online", online)
         put("normal", normal)
         put("testedAt", testedAt)
+        put("rssi", rssi ?: JSONObject.NULL)
     }
 
     companion object {
@@ -111,7 +122,8 @@ data class NetSnapshot(
                 downMbps = if (json.isNull("downMbps")) null else json.optDouble("downMbps"),
                 online = json.optBoolean("online", false),
                 normal = json.optBoolean("normal", false),
-                testedAt = json.optLong("testedAt", 0L)
+                testedAt = json.optLong("testedAt", 0L),
+                rssi = if (json.isNull("rssi")) null else json.optInt("rssi")
             )
         }
     }
@@ -138,7 +150,15 @@ data class RoomRecord(
      * 没有标 `@Deprecated`：那会给 fromJson / toJson / 迁移读取都刷一遍警告，
      * 把真正的编译错误盖掉。靠这段注释和「没有写入点」来约束。
      */
-    val expectedSsid: String? = null
+    val expectedSsid: String? = null,
+    /**
+     * 人工标记，取值见 [RoomMarks]。和 [status] **分两个字段**存。
+     *
+     * [status] 是测速写的（正常 / 不正常），这里是用户点的（无信号）。
+     * 合用一个字段的话，测一次就会把「无信号」冲成「正常」——
+     * 而"连不上 AP、压根没测成"这件事恰恰是测速写不出来的。
+     */
+    val mark: String? = null
 ) {
     val statusEnum: RoomStatus? get() = RoomStatus.fromName(status)
     val shotCount: Int get() = shots.size
@@ -160,6 +180,7 @@ data class RoomRecord(
         put("shots", JSONArray().apply { shots.forEach { put(it.toJson()) } })
         put("net", net?.toJson() ?: JSONObject.NULL)
         put("expectedSsid", expectedSsid ?: JSONObject.NULL)
+        put("mark", mark ?: JSONObject.NULL)
     }
 
     companion object {
@@ -182,6 +203,11 @@ data class RoomRecord(
                     null
                 } else {
                     json.optString("expectedSsid").ifEmpty { null }
+                },
+                mark = if (json.isNull("mark")) {
+                    null
+                } else {
+                    json.optString("mark").ifEmpty { null }
                 }
             )
         }
