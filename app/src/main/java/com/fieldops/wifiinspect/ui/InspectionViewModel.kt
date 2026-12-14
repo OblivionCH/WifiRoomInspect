@@ -1,6 +1,7 @@
 package com.fieldops.wifiinspect.ui
 
 import android.app.Application
+import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
@@ -10,6 +11,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.fieldops.wifiinspect.data.ClassRepository
 import com.fieldops.wifiinspect.data.InspectionStore
+import com.fieldops.wifiinspect.data.ImageExporter
 import com.fieldops.wifiinspect.data.NetProbe
 import com.fieldops.wifiinspect.data.PeriodAggregator
 import com.fieldops.wifiinspect.data.PeriodMigrator
@@ -22,6 +24,7 @@ import com.fieldops.wifiinspect.data.RoomStatus
 import com.fieldops.wifiinspect.data.SchoolEntry
 import com.fieldops.wifiinspect.data.SchoolStore
 import com.fieldops.wifiinspect.data.ShotRecord
+import com.fieldops.wifiinspect.data.StatusReport
 import com.fieldops.wifiinspect.data.TermAnchor
 import com.fieldops.wifiinspect.data.TermCalendar
 import com.fieldops.wifiinspect.data.TermWeek
@@ -110,7 +113,12 @@ data class InspectionUiState(
      * 刚导出完的文件。UI 拿到它就去拉微信分享，处理完必须调
      * [InspectionViewModel.clearExported] 清掉，否则每次重组都会再弹一次。
      */
-    val exported: ZipExporter.Result? = null
+    val exported: ZipExporter.Result? = null,
+    /**
+     * 刚生成的状态图。和 [exported] 分开是因为 UI 的处理方式不同：
+     * zip 走 `shareZip`，图走 `shareImage`（MIME 不一样，微信对两者的处理也不同）。
+     */
+    val postedImage: ImageExporter.Result? = null
 ) {
     val totalCount: Int get() = classes.size
     val doneCount: Int get() = classes.count { manifest.rooms[it.id]?.done == true }
@@ -794,6 +802,67 @@ class InspectionViewModel(
     /** UI 处理完分享后清掉，避免重复拉起。 */
     fun clearExported() {
         _state.update { it.copy(exported = null) }
+    }
+
+    // ---------------------------------------------------------------- 状态图
+
+    /**
+     * 生成这一周的状态图 → 存进相册 → 交给 UI 去拉起微信。
+     *
+     * **用 Compose 离屏渲染而不是截屏**：48 个格子在列表里是 Lazy 的，滚出屏幕的
+     * 会被回收，`view.draw()` 只能拿到可见的那一块。细节见 [StatusPoster]。
+     *
+     * @param host **必须是 Activity 的 context**（`LocalContext.current` 那个），
+     *   Application context 建不出 Dialog —— 而 composition 必须先挂到 window 上才能渲染。
+     *   这里只当参数用一次，不缓存，不会泄漏 Activity。
+     */
+    fun postStatusImage(host: Context) {
+        val snapshot = _state.value
+        if (snapshot.week.isEmpty()) return
+        viewModelScope.launch {
+            _state.update { it.copy(busy = true) }
+            val result = runCatching {
+                // 渲染自己会切到主线程；落盘切到 IO。中间只传一个 Bitmap
+                val bitmap = StatusPoster.render(host, snapshot)
+                val name = StatusReport.fileName(
+                    schoolName = snapshot.school,
+                    termWeekNo = snapshot.termWeekNo,
+                    dateKey = snapshot.today
+                )
+                try {
+                    withContext(Dispatchers.IO) {
+                        ImageExporter.savePng(getApplication(), bitmap, name)
+                    }
+                } finally {
+                    // 1080×N 的图一张 6 MB 上下，不回收的话连点几次就把堆吃掉了
+                    bitmap.recycle()
+                }
+            }
+            result.onSuccess { saved ->
+                val mb = saved.sizeBytes / 1024.0 / 1024.0
+                val size = if (saved.sizeBytes > 0) {
+                    "（" + String.format(Locale.US, "%.1f", mb) + " MB）"
+                } else {
+                    ""
+                }
+                _state.update {
+                    it.copy(
+                        busy = false,
+                        message = "状态图已存到 ${saved.displayPath}$size",
+                        postedImage = saved
+                    )
+                }
+            }.onFailure { error ->
+                _state.update {
+                    it.copy(busy = false, message = "生成状态图失败：${error.message}")
+                }
+            }
+        }
+    }
+
+    /** UI 拉起微信之后清掉，避免每次重组重复弹。 */
+    fun clearPostedImage() {
+        _state.update { it.copy(postedImage = null) }
     }
 
     fun clearMessage() {

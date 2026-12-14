@@ -43,10 +43,13 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -82,6 +85,8 @@ fun RoomListScreen(
     snackbarHostState: SnackbarHostState,
     onRoomClick: (RoomInfo) -> Unit,
     onExport: () -> Unit,
+    /** 生成这一周的状态图（发微信群用）。历史周也能生成 —— 只读不影响出图。 */
+    onPostStatus: () -> Unit,
     onRetry: () -> Unit,
     onAddClass: (String, String) -> Unit,
     onRemoveClass: (RoomInfo) -> Unit,
@@ -95,6 +100,31 @@ fun RoomListScreen(
     var addTarget by remember { mutableStateOf<String?>(null) }
     var deleteTarget by remember { mutableStateOf<RoomInfo?>(null) }
     var manageMode by rememberSaveable { mutableStateOf(false) }
+
+    // 「全部完成」只在**刚刚变成**全完成的那一刻提示一次。
+    //
+    // 三个条件缺一不可：
+    // - 上一次的快照必须已经加载过（`previous` 从 -1 起），否则刚打开 App 看上周
+    //   数据时，一进来就弹"全部完成，要发状态图吗"，很莫名其妙
+    // - 上一次还没完成（`previous < total`），否则每次重组都会再弹
+    // - 只看本周：历史周是只读的，进去翻一下不该被打扰
+    var previousDone by remember(state.week) { mutableIntStateOf(-1) }
+    LaunchedEffect(state.week, state.doneCount, state.totalCount) {
+        val previous = previousDone
+        previousDone = state.doneCount
+        val total = state.totalCount
+        val justFinished = previous in 0 until total &&
+            state.doneCount == total &&
+            state.isCurrentWeek &&
+            !state.loading
+        if (!justFinished) return@LaunchedEffect
+        val action = snackbarHostState.showSnackbar(
+            message = "$total 个班全部完成，发一张状态图到群里？",
+            actionLabel = "生成",
+            withDismissAction = true
+        )
+        if (action == SnackbarResult.ActionPerformed) onPostStatus()
+    }
 
     // Android 9 及以下写公共下载目录需要存储权限；Android 10+ 走 MediaStore 免权限
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -127,6 +157,7 @@ fun RoomListScreen(
                 manageMode = manageMode,
                 onToggleManage = { manageMode = !manageMode },
                 onExport = handleExport,
+                onPostStatus = onPostStatus,
                 onOpenCalendar = onOpenCalendar,
                 onBackToCurrentWeek = onBackToCurrentWeek,
                 onOpenSchoolPicker = onOpenSchoolPicker
@@ -228,6 +259,7 @@ private fun ListHeader(
     manageMode: Boolean,
     onToggleManage: () -> Unit,
     onExport: () -> Unit,
+    onPostStatus: () -> Unit,
     onOpenCalendar: () -> Unit,
     onBackToCurrentWeek: () -> Unit,
     onOpenSchoolPicker: () -> Unit
@@ -349,14 +381,29 @@ private fun ListHeader(
                     fontWeight = FontWeight.Medium
                 )
             }
+            // 两个都是"往外发东西"，并排放。文案压到最短（导出 / 状态图）——
+            // 标题现在是校名，宽度得留给它，长校名靠省略号
             OutlinedButton(
                 onClick = onExport,
                 enabled = !state.busy,
-                contentPadding = PaddingValues(horizontal = 12.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp),
                 border = BorderStroke(1.dp, scheme.onPrimary.copy(alpha = 0.7f)),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = scheme.onPrimary)
             ) {
-                Text(if (state.busy) "处理中…" else "导出 ZIP", fontSize = 13.sp)
+                Text(if (state.busy) "处理中…" else "导出", fontSize = 13.sp)
+            }
+            Spacer(Modifier.width(6.dp))
+            // 状态图：这一周每个班绿/黄/白的一张图，直接发微信群汇报进度。
+            // 和「导出」的区别是给谁看 —— 导出 zip 是留证和存档，
+            // 状态图是给群里的人一眼看完"齐没齐、还差谁"
+            OutlinedButton(
+                onClick = onPostStatus,
+                enabled = !state.busy,
+                contentPadding = PaddingValues(horizontal = 10.dp),
+                border = BorderStroke(1.dp, scheme.onPrimary.copy(alpha = 0.7f)),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = scheme.onPrimary)
+            ) {
+                Text("状态图", fontSize = 13.sp)
             }
         }
 
@@ -602,45 +649,26 @@ private fun ClassTile(
     onDelete: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
-    val done = record?.done == true
+    val done = TileLabeling.isDone(record)
     // 测过网络但还没归档 —— 这是最容易漏的一步，单独给一个中间态
-    val testedOnly = !done && record?.net != null
+    val testedOnly = TileLabeling.isTestedOnly(record)
 
-    val container = when {
-        done -> scheme.primaryContainer
-        testedOnly -> scheme.tertiaryContainer
-        else -> scheme.surface
-    }
-    val contentColor = when {
-        done -> scheme.onPrimaryContainer
-        testedOnly -> scheme.onTertiaryContainer
-        else -> scheme.onSurface
-    }
-    val borderColor = when {
-        done -> scheme.primary
-        testedOnly -> scheme.tertiary.copy(alpha = 0.45f)
-        else -> scheme.outline.copy(alpha = 0.35f)
-    }
+    // 三态配色和状态图共用一份（TileLabeling.kt），改配色不会只改一处
+    val colors = tileColors(done, testedOnly)
+    val container = colors.container
+    val contentColor = colors.content
+    val borderColor = colors.border
 
     // 副标题优先显示这个班的 WiFi 名 —— 站在教室门口就能核对"我连的是不是这个班"，
     // 不用点进去才知道。没有记录（还没测过）就退回状态文字。
     // 1.7.0 起来自 ssidMap（班级级），不再是周期记录里的字段。
-    // 规则和标色都在 [TileLabeling] 里，切换弹层用的是同一份，别再各写一遍
+    // 规则和标色都在 [TileLabeling] 里，切换弹层和状态图用的是同一份，别再各写一遍
     val ssidMatched = TileLabeling.isSsidMatched(expectedSsid, currentSsid)
 
-    val statusText = when {
-        done -> {
-            val status = record?.statusEnum?.label ?: "已完成"
-            val shots = record?.shotCount ?: 0
-            if (shots > 0) "$status · ${shots}张" else status
-        }
-        testedOnly -> "已测 · 待归档"
-        else -> "待巡检"
-    }
-    val subtitle = TileLabeling.subtitleOf(expectedSsid, statusText)
+    val subtitle = TileLabeling.subtitleOf(expectedSsid, TileLabeling.statusTextOf(record))
     // 和当前连着的 WiFi 一致就用主色标出来。不做"不一致就标红" ——
     // 连着别的班时 47 个格子全红，反而看不出重点
-    val subtitleColor = if (ssidMatched) scheme.primary else contentColor.copy(alpha = 0.85f)
+    val subtitleColor = TileLabeling.subtitleColor(ssidMatched, contentColor, scheme.primary)
 
     Box(
         modifier = Modifier

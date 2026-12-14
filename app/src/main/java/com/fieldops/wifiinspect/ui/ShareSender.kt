@@ -31,19 +31,47 @@ object ShareSender {
     private val MIME_CANDIDATES = listOf("application/zip", "*/*")
 
     /**
+     * 图片的 MIME 列表。**先 `image/png` 再 `*&#47;*`**：
+     * 微信对具体图片类型注册得很全，用通配反而可能被系统面板匹配到"发送到网盘"之类的应用。
+     */
+    private val IMAGE_MIMES = listOf("image/png", "image/*", "*/*")
+
+    /**
      * @return true 表示已经成功拉起某个发送界面（微信或系统面板）
      */
-    fun shareZip(context: Context, uri: Uri, displayName: String): Boolean {
+    fun shareZip(context: Context, uri: Uri, displayName: String): Boolean =
+        share(context, uri, displayName, MIME_CANDIDATES, chooserTitle = "发送巡检数据")
+
+    /**
+     * 把状态图交给微信发出去。
+     *
+     * 和 [shareZip] 只差 MIME，但有个体验上的差别必须说明：**图片会直接进微信的
+     * 图片消息**，收图的人在群里看到的就是一张图，不用点开文件。这也是为什么
+     * 状态图这条路比"发 zip"更适合给群里汇报进度。
+     *
+     * 注意微信会**丢掉 `EXTRA_TEXT`**（它只认图），所以任何文字说明都得画进图里。
+     * 这一点在 [StatusPoster] 那边已经落实了：未完成清单和生成时间都在图上。
+     */
+    fun shareImage(context: Context, uri: Uri, displayName: String): Boolean =
+        share(context, uri, displayName, IMAGE_MIMES, chooserTitle = "发送状态图")
+
+    private fun share(
+        context: Context,
+        uri: Uri,
+        displayName: String,
+        mimes: List<String>,
+        chooserTitle: String
+    ): Boolean {
         // 1. 直连微信
-        MIME_CANDIDATES.forEach { mime ->
+        mimes.forEach { mime ->
             val intent = buildSendIntent(uri, displayName, mime).setPackage(WECHAT_PACKAGE)
             if (launch(context, intent)) return true
         }
         // 2. 退回系统分享面板
-        MIME_CANDIDATES.forEach { mime ->
+        mimes.forEach { mime ->
             val chooser = Intent.createChooser(
                 buildSendIntent(uri, displayName, mime),
-                "发送巡检数据"
+                chooserTitle
             )
             if (launch(context, chooser)) return true
         }

@@ -238,8 +238,8 @@ private fun PickerTile(
     onClick: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
-    val done = record?.done == true
-    val testedOnly = !done && record?.net != null
+    val done = TileLabeling.isDone(record)
+    val testedOnly = TileLabeling.isTestedOnly(record)
 
     // 选中的格子直接反白（主色底 + onPrimary 字），比只描一圈边好认得多 ——
     // 48 格里找"我在哪"，扫一眼颜色就够了，不用去比描边粗细
@@ -259,13 +259,8 @@ private fun PickerTile(
     // 副标题优先显示这个班绑的 WiFi 名，和主页格子完全一致 —— 一致不是为了好看，
     // 是为了"在哪儿看都是同一个答案"：现场在两个地方看到不同的东西，第一反应是
     // 其中一处坏了。没记过（还没测过）才退回状态文字。
-    // 规则在 [TileLabeling] 里，主页那边用的是同一份
-    val statusText = when {
-        done -> "已完成"
-        testedOnly -> "待归档"
-        else -> "待巡检"
-    }
-    val subtitle = TileLabeling.subtitleOf(expectedSsid, statusText)
+    // 规则和状态文字都在 [TileLabeling] 里，主页和状态图用的是同一份
+    val subtitle = TileLabeling.subtitleOf(expectedSsid, TileLabeling.statusTextOf(record))
     val ssidMatched = TileLabeling.isSsidMatched(expectedSsid, currentSsid)
 
     // 和当前连着的 WiFi 一致就用主色标出来。但选中格本身就是主色底，

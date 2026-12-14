@@ -37,7 +37,8 @@
 - **点顶部那个日期胶囊**（`2026-12-08 · 第 15 周 ▾`）弹月历，翻看历史周：只有「有数据的日期」和「本周」能点，点任意一天切到它所属的**周**
 - 月历右侧一列是每一行对应的**教学周号**，正在看的那一周主色加粗
 - 历史周为**只读**：顶部换成整条横幅「← 回到本周　正在看 12-01 ~ 12-07 · 只读」，详情页不再出现测试/归档/删除；导出仍然可用（导的就是你在看的那一周）
-- 右上角「导出 ZIP」
+- 右上角两个出口：**「导出」**（zip，留证存档）和**「状态图」**（一张 png，发微信群汇报进度）
+- **48/48 达成时会弹一次「发一张状态图到群里？」**，点「生成」直接出图 —— 测完最后一个班，人正想着这件事
 
 ### 单班级巡检页（三块）
 
@@ -141,6 +142,32 @@ zip 文件名：`校名_第15周_2026-12-01.zip`。设过教学周才有 `第15�
 - **每班只留一张**：重新归档会删掉该班的旧图。巡检是「以最新为准」，不做历史堆积
 - 扩展名保留原图格式（JPEG 不会硬改成 png；测速卡片截图固定存 png）
 
+### 状态图（发微信群用）
+
+「导出」出的 zip 是**留证**用的；「状态图」是**汇报**用的 —— 一张 png，48 个班绿/黄/白一屏看完。
+
+```
+弘益高级中学                              第 15 周
+2026-12-08 ~ 12-12
+[████████████░░░░]  43 / 48
+高一 16/16    [1班][2班][3班][4班] …（每格两行：班号 + 绑定的 SSID）
+高二 15/16    …
+高三 12/16    …
+────────────────────────────────────
+未完成 5 个：高二 5 班、高三 1 班、高三 2 班 …
+生成于 2026-12-14 11:40                    班级巡检
+```
+
+落到 **`Pictures/WiFiInspect/`**（不是 Download）：发漏了、群里有人让重发，用户会去相册找，没人会想到去下载目录翻；落相册还顺带让微信「从相册选图」也能用。
+
+文件名 `校名_第15周_状态_2026-12-12.png`，没设教学周就不带周号（不填假周号，学校看到「第0周」只会以为算错）。
+
+三个实现要点：
+
+- **不截屏，离屏渲染**。48 个格子在 `LazyVerticalGrid` 里滚出屏幕就被回收了，`view.draw()` 只能拿到可见那块。所以专门写了一个不用 Lazy 的版式（`ui/StatusPoster.kt`），塞进 `ComposeView` + 透明 `Dialog` 拿到窗口，再 `measure(1080px, 高度不限)` → `layout` → `draw`
+- **配色和副标题共用一份规则**（`TileLabeling.tileColors/subtitleOf/statusTextOf`）。手写 Canvas 排一千行会漂：以后改了格子颜色，图还是旧的 —— 1.8.4 刚因为「两处各写一遍」出过这种问题
+- **微信拿不到"发到指定群"的接口**。`ACTION_SEND` + `setPackage("com.tencent.mm")` 只能拉起微信的「选择聊天」，群得用户自己点。另外**微信会丢掉 `EXTRA_TEXT`**（只认图），所以文字说明只能画进图里 —— 「未完成 N 个」那行就是为此存在的
+
 ---
 
 ## 二、权限策略
@@ -168,6 +195,7 @@ zip 文件名：`校名_第15周_2026-12-01.zip`。设过教学周才有 `第15�
 
 | 版本 | 变更 |
 |---|---|
+| 1.9.1 | **班级列表状态图**（一张 png，发微信群汇报进度）。区别于导出的 zip：zip 是留证存档，这张图是给群里一眼看完"齐没齐、还差谁"。**不截屏而是离屏渲染**——48 个格子在 Lazy 里滚出屏幕就被回收，`view.draw()` 只拿得到可见那块，所以专门写了不用 Lazy 的版式塞进 `ComposeView` + 透明 Dialog，再 `measure(1080px, 高度不限)` 画成 Bitmap。格子的三态配色、副标题、状态文字全部从 `ClassTile` 抽到 `TileLabeling` 共用（手写 Canvas 会漂）。落 `Pictures/WiFiInspect/` 而不是 Download——发漏了用户会去相册找。生成后直接 `ACTION_SEND` 拉起微信。48/48 达成时弹一次「发状态图？」。补 `StatusReportTest` 10 个用例，总数 43 → 53 |
 | 1.9.0 | **从「只服务一所学校」改成通用多学校**。第一屏是学校列表（卡片 + 模板建校 + 改名/移除），进校后才是班级列表，标题上的校名（▾）可以随时切校。存储从 `files/classes.json` + `files/inspection/` 改成 `files/schools.json` + `files/schools/sN/` —— **每所学校一份数据目录**：两所学校都叫「高一1班」时，共用一层目录会互相覆盖截图，而"同一个老师带两个校区"正是最常见的用法。老数据首次启动**复制**成 `s1`（校名从老 classes.json 读），原文件一个字节不动。建校模板四选一（高中 3×16 / 初中 3×12 / 小学 6×6 / 空白），只决定第一次进去看见什么。ViewModel 绑学校参数 + `viewModel(key = "school:sN")`，切校不靠"清字段"；`WifiConnector` 的连接状态改成进程级（否则切校后旧 VM 还活在 ViewModelStore 里，上一所学校的 specifier 连接会留着）。导出 zip 文件名前面加校名。补 21 个用例（`SchoolRulesTest`），总数 43 |
 | 1.8.4 | **切换班级弹层里的格子补上绑定的 SSID**。主页 1.6.1 起第二行就是"这个班绑的 WiFi"，弹层里却只写「已完成 / 待归档 / 待巡检」—— 同一个班两处不一样，先看到的人以为其中一处坏了。更要紧的是漏了一个排查入口：**绑错的表现就是"某班网名不是这个班的"**，弹层里一次能看到 48 个班的绑定值，错的扫一眼就露出来。顺带把这条规则抽成 `TileLabeling`（两处各写一遍才是不一致的根因），并补 7 个用例 |
 | 1.8.3 | **整体优化与测试**（不加功能）：lint 从 2 errors + 6 warnings 打到 `No issues found.`；补 **22 个单元测试**（ISO 周算法含逐日 1095 天自洽检查、教学周、班级排序）；删掉 4 处死代码（`WeekUtil.overrideWeek` 系列、`switchWeek`、`disconnectRoomWifi`、`existingPeriods`/`periodSizeBytes`）；`collectAsState` → `collectAsStateWithLifecycle`；时间格式化改 `DateTimeFormatter` 常量（原来每次重组都 new 一个 `SimpleDateFormat`）；204 探测只读前 8KB body（认证页几百 KB 不该拖住测试）。顺手记下两个坑：中文路径下 Gradle 单元测试的 classpath 全废、`res/` 目录改名后 debug 的 merged_res 会从旧缓存恢复 |
@@ -330,12 +358,15 @@ app/src/main/java/com/fieldops/wifiinspect/
 │   ├── Models.kt                RoomInfo / RoomStatus / ShotRecord / NetSnapshot / RoomRecord / WeekManifest
 │   ├── SchoolStore.kt           ★ 学校注册表（schools.json）+ 每校目录；首次启动把老数据 copy 成 s1
 │   ├── SchoolRules.kt           校名校验 / 编号分配 / 模板展开（纯函数，最该有测试的一块）
+│   ├── StatusReport.kt          状态图的文件名 + "还差哪几个"文案（纯函数）
+│   ├── FileNames.kt             文件名片段的清洗（zip 和状态图共用一套非法字符规则）
 │   ├── ClassRepository.kt       ★ 年级/班级清单：读写某一所学校的 classes.json，负责增删
 │   ├── InspectionStore.kt       ★ 文件 IO 核心：复制图片、重命名、manifest 读写、磁盘对账
 │   ├── PeriodAggregator.kt      ★ 周聚合：本周 7 个天 manifest → 只读视图（+ 每个班来自哪天）
 │   ├── PeriodMigrator.kt        ★ 老数据迁移：weeks/ 按 testedAt 拆到 periods/，copy 不 move
 │   ├── RoomMetaStore.kt         班级级元数据（每个班该连哪个 WiFi）
 │   ├── ZipExporter.kt           ★ zip 打包 + 写下载目录（MediaStore / 传统路径双分支）
+│   ├── ImageExporter.kt         状态图落相册（MediaStore.Images / 传统 Pictures 双分支）
 │   ├── NetProbe.kt              ★ 网络探测：TCP 延时 → 204 连通 → Range 下载（全部可绑定到指定 Network）
 │   ├── WifiConnector.kt         ★ WiFi 连接：WifiNetworkSpecifier + requestNetwork，连接状态是进程级的
 │   ├── WifiStateHelper.kt       读当前 WiFi 连接状态与 SSID（含定位权限的降级处理）
@@ -345,7 +376,8 @@ app/src/main/java/com/fieldops/wifiinspect/
 │   ├── SchoolListScreen.kt      学校列表页（卡片 + 管理 + 添加对话框）
 │   ├── SchoolPickerSheet.kt     校内切学校弹层（标题 ▾ 点开）
 │   ├── InspectionViewModel.kt   唯一状态持有者，**一所学校一个**（factory + key 绑定）
-│   ├── RoomListScreen.kt        班级列表（年级分组网格 + 管理模式 + 三态配色）
+│   ├── RoomListScreen.kt        班级列表（年级分组网格 + 管理模式 + 三态配色 + 全部完成提示）
+│   ├── StatusPoster.kt          ★ 状态图：非 Lazy 版式 + 离屏渲染成 Bitmap（发微信群）
 │   ├── RoomDetailScreen.kt      单班级巡检页
 │   ├── ClassPickerSheet.kt      班级快速切换弹层（48 格 + 当前班居中反白）
 │   ├── ShareSender.kt           导出后直接拉起微信发送 zip

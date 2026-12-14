@@ -192,6 +192,21 @@ private fun SchoolApp(
         vm.clearExported()
     }
 
+    // 状态图同理，但走的是图片意图 —— 微信会把它当图片消息发出去，
+    // 群里看到的就是一张图，不用再点开文件
+    LaunchedEffect(state.postedImage) {
+        val image = state.postedImage ?: return@LaunchedEffect
+        val uri = image.uri
+        if (uri != null) {
+            ShareSender.shareImage(
+                context = context,
+                uri = uri,
+                displayName = image.displayPath.substringAfterLast('/')
+            )
+        }
+        vm.clearPostedImage()
+    }
+
     val selectedRoom: RoomInfo? = state.classes.firstOrNull { it.id == selectedRoomId }
 
     if (selectedRoom == null) {
@@ -202,6 +217,9 @@ private fun SchoolApp(
             snackbarHostState = snackbarHostState,
             onRoomClick = { selectedRoomId = it.id },
             onExport = vm::exportWeek,
+            // 传的是 Activity 的 context（LocalContext 这个），不是 applicationContext ——
+            // 状态图要在 Dialog 里离屏渲染，Application context 建不出 window
+            onPostStatus = { vm.postStatusImage(context) },
             onRetry = vm::reload,
             onAddClass = vm::addClass,
             onRemoveClass = vm::removeClass,
