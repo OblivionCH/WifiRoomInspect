@@ -224,6 +224,9 @@ private fun SchoolApp(
             onRetry = vm::reload,
             onAddClass = vm::addClass,
             onRemoveClass = vm::removeClass,
+            onAddGrade = vm::addGrade,
+            onRenameGrade = vm::renameGrade,
+            onRemoveGrade = vm::removeGrade,
             onOpenCalendar = {
                 vm.refreshDaysWithData()
                 showCalendar = true

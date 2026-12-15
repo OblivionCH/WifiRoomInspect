@@ -15,11 +15,10 @@ android {
         applicationId = "com.fieldops.wifiinspect"
         minSdk = 26          // Android 8.0+，覆盖绝大多数在用设备
         targetSdk = 35
-        // 35 = 1.11.3：删掉「本周结论」那张独立卡，八档结论 / 标记 / 信号强度并进
-        //      网络测试卡的结论行（会跟着归档截图走），截图范围不再被多推一屏。
-        //      34 是 1.11.2 支持知识库（/wiki/）链接
-        versionCode = 35
-        versionName = "1.11.3"
+        // 36 = 1.12.0：年级管理 —— 年级名落盘（classes.json 的 grades），可改名、
+        //      可新增人工年级、可删空的人工年级。35 是 1.11.3 删「本周结论」卡
+        versionCode = 36
+        versionName = "1.12.0"
     }
 
     buildTypes {

@@ -128,6 +128,54 @@ class GradeRulesTest {
         assertEquals(GradeRules.NOT_STARTED_LABEL, GradeRules.gradeLabelOf("2901", null, day, senior))
     }
 
+    // ---------------------------------------------------------------- 年级名
+
+    @Test
+    fun `年级名规范化把多余空白全角空格压成一个`() {
+        assertEquals("高一", GradeRules.normalizeGradeName("  高一  "))
+        assertEquals("高 一", GradeRules.normalizeGradeName("高\u3000 一"))
+        assertEquals("国际部 A 班", GradeRules.normalizeGradeName(" 国际部\t A   班 "))
+    }
+
+    @Test
+    fun `年级名不能为空也不能超长`() {
+        assertEquals("请填年级名", GradeRules.checkGradeName("   ", emptyList()))
+        // 12 个字正好，13 个字不行
+        val ok = "一".repeat(GradeRules.MAX_GRADE_NAME_LENGTH)
+        assertNull(GradeRules.checkGradeName(ok, emptyList()))
+        assertTrue(
+            GradeRules.checkGradeName(ok + "二", emptyList())!!.contains("最多")
+        )
+    }
+
+    @Test
+    fun `年级名不能有换行和制表符`() {
+        // 控制字符要在规范化之前挡：不然 "高一\t" 会被压成空格变成合法的「高一」
+        assertTrue(GradeRules.checkGradeName("高\n一", emptyList())!!.contains("换行"))
+        assertTrue(GradeRules.checkGradeName("高\t一", emptyList())!!.contains("换行"))
+    }
+
+    @Test
+    fun `系统分组名不能拿来当年级名`() {
+        assertEquals(
+            "「已毕业」是系统分组用的名字，换一个",
+            GradeRules.checkGradeName("已毕业", emptyList())
+        )
+        assertTrue(GradeRules.checkGradeName("未入学", listOf("高一"))!!.contains("系统分组"))
+        assertTrue(GradeRules.checkGradeName("未分组", listOf("高一"))!!.contains("系统分组"))
+    }
+
+    @Test
+    fun `年级名不能重名但改成自己不算`() {
+        val existing = listOf("高一", "高二")
+        assertEquals("已经有「高一」这个年级了", GradeRules.checkGradeName("高一", existing))
+        // 前后带空格的同一个名字也算撞名（规范化之后相等）
+        assertEquals("已经有「高一」这个年级了", GradeRules.checkGradeName(" 高一 ", existing))
+        // 改名时传 self：改成自己（或只改了空格）不算冲突
+        assertNull(GradeRules.checkGradeName("高二", existing, self = "高二"))
+        assertNull(GradeRules.checkGradeName(" 高二 ", existing, self = "高二"))
+    }
+
     private fun label(code: String, day: LocalDate): String =
         GradeRules.gradeLabelOf(code, null, day, senior)
 }

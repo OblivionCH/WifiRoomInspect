@@ -8,6 +8,18 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
+ * 清单里的一个年级。
+ *
+ * [coded] = true 是**编码班号的年级**：它在表里的位置就是年级序号（第 1 个是
+ * 本学年入学的年级），`2501` 该显示成几年级全靠这个位置现算，9 月一到自动升。
+ * 所以它只能改名，不能删、不能调整顺序。
+ *
+ * [coded] = false 是**人工年级**（后期新增的「职高部」这种）：班级的年级钉在
+ * 清单里，不随学年滚动；只要里面没班，可以随便改名、删掉。
+ */
+data class GradeDef(val name: String, val coded: Boolean)
+
+/**
  * 年级 / 班级清单的读写。**一所学校一份**，文件路径由调用方给（[SchoolStore.classesFileOf]）。
  *
  * 结构从 1.10.0 起改成**扁平**的（v2）：
@@ -24,6 +36,10 @@ import org.json.JSONObject
  * - `id` 是永久键（图片文件名、manifest 的键都指着它），**加了班、改了班号都不动它**。
  * - `id` 只增不减，删掉的号不复用，免得新班继承旧班的截图。
  * - `code` 只是显示名（班号），用户想改就改，不影响任何历史数据。
+ *
+ * 1.12.0 起年级也落盘成 `grades`（见 [GradeDef]）：建校模板只提供**初始值**，
+ * 之后用户可以改名、可以加「人工年级」、可以把空的删掉。默认不写这个字段时
+ * 用模板的年级名表，所以 1.11.x 的文件照样能读。
  *
  * **老文件（v1，按年级分块）照样能读**：把块名塞进 `gradeHint`，行为跟升级前一模一样。
  * 只有真正写入时才会落成 v2 —— 也就是说"没动过清单的学校"一直停在 v1，
@@ -51,8 +67,15 @@ class ClassRepository(private val file: File) {
     private data class Sheet(
         val template: SchoolTemplate,
         var nextSeq: Int,
-        val entries: MutableList<Entry>
-    )
+        val entries: MutableList<Entry>,
+        val grades: MutableList<GradeDef>
+    ) {
+        /** 自动升年级的那几个年级名，顺序即年级序号（第 1 个是本学年入学的年级）。 */
+        fun codedNames(): List<String> = grades.filter { it.coded }.map { it.name }
+
+        /** 全部年级名（含人工年级），排序和显示用它。 */
+        fun allNames(): List<String> = grades.map { it.name }
+    }
 
     // ------------------------------------------------------------------ 读
 
@@ -69,12 +92,13 @@ class ClassRepository(private val file: File) {
     @Synchronized
     fun load(today: LocalDate = LocalDate.now()): List<RoomInfo> {
         val sheet = readSheet()
-        val names = SchoolRules.gradeNamesOf(sheet.template)
+        val coded = sheet.codedNames()
+        val all = sheet.allNames()
         return sheet.entries
-            .map { it to effectiveGrade(it, today, names) }
+            .map { it to effectiveGrade(it, today, coded) }
             .sortedWith(
                 compareBy(
-                    { gradeRank(it.second, names) },
+                    { gradeRank(it.second, all) },
                     { ClassOrder.keyOf(it.first.code).first },
                     { ClassOrder.keyOf(it.first.code).second },
                     { it.first.code },
@@ -100,16 +124,31 @@ class ClassRepository(private val file: File) {
     @Synchronized
     fun addClass(grade: String, label: String, today: LocalDate = LocalDate.now()): Added {
         val sheet = readSheet()
-        val names = SchoolRules.gradeNamesOf(sheet.template)
-        // 这个年级里只要有一个编码班号，就认为它已经迁移过了 —— 见 newEntryOf 的说明
-        val gradeIsCoded = sheet.entries.any {
-            effectiveGrade(it, today, names) == grade && GradeRules.parse(it.code) != null
+        val coded = sheet.codedNames()
+        // 这个年级里只要有一个编码班号，就认为它已经迁移过了 —— 见 newEntryOf 的说明。
+        // 空年级（班都被删光了）跟着全校走：全校都在用编码，它加第一个班就按编码来，
+        // 否则空年级加出来的「1班」会钉死在人工年级上、以后不再自动升年级
+        val inGrade = sheet.entries.filter { effectiveGrade(it, today, coded) == grade }
+        val gradeIsCoded = inGrade.any { GradeRules.parse(it.code) != null } ||
+            (inGrade.isEmpty() && grade in coded && sheet.entries.any { GradeRules.parse(it.code) != null })
+        val (code, hint) = newEntryOf(label, grade, today, coded, gradeIsCoded)
+
+        // 手填的班号是编码时，它必须正好落在点的那个年级里：在「高二」填 2601
+        // 会被算成高一，在人工年级里填编码则根本推不出年级 —— 两种都得当场拦住，
+        // 否则班加完人找不到它（跑到别的分组去了）
+        GradeRules.parse(code)?.let { parsed ->
+            if (grade !in coded) {
+                throw IOException("「$grade」是人工年级，班号填「1」「2」这种就行，不用填编码")
+            }
+            val slot = GradeRules.resolve(parsed, today, coded)
+            if (slot is GradeSlot.Named && slot.name != grade) {
+                throw IOException("「$code」是「${slot.name}」的班号，不是「$grade」的")
+            }
         }
-        val (code, hint) = newEntryOf(label, grade, today, names, gradeIsCoded)
 
         val clash = sheet.entries.any {
             it.code.trim().equals(code, ignoreCase = true) &&
-                effectiveGrade(it, today, names) == grade
+                effectiveGrade(it, today, coded) == grade
         }
         if (clash) throw IOException("「$grade $code」已经在清单里了")
 
@@ -158,15 +197,89 @@ class ClassRepository(private val file: File) {
         return load(today)
     }
 
+    // ------------------------------------------------------------------ 年级管理
+
+    /**
+     * 清单里定义的所有年级（按显示顺序），包含暂时没有班的。
+     *
+     * 界面拿它画分组标题 —— **不按"有班的年级"反推**：把某个年级的班删光之后
+     * 它得留在原地（带一个「＋ 添加」），否则就再也加不回这个年级了。
+     */
+    @Synchronized
+    fun gradeDefs(): List<GradeDef> = readSheet().grades.toList()
+
+    /**
+     * 给一个年级改名。**只改显示名**，班级 id、截图、记录一个都不动。
+     *
+     * 编码班号的年级（高一…）靠位置推演，改名不影响它自动升年级：
+     * 位置没变，只是那个位置上的名字换了。
+     * 人工年级里的班（`grade` 提示写着旧名的那些）跟着改成新名。
+     */
+    @Synchronized
+    fun renameGrade(oldName: String, rawNew: String, today: LocalDate = LocalDate.now()): List<RoomInfo> {
+        val sheet = readSheet()
+        val index = sheet.grades.indexOfFirst { it.name == oldName }
+        if (index < 0) throw IOException("清单里没有「$oldName」这个年级")
+        val normalized = GradeRules.normalizeGradeName(rawNew)
+        if (normalized == oldName) return load(today)
+        GradeRules.checkGradeName(rawNew, sheet.allNames(), self = oldName)?.let { throw IOException(it) }
+
+        sheet.grades[index] = sheet.grades[index].copy(name = normalized)
+        sheet.entries.forEachIndexed { i, entry ->
+            if (entry.grade == oldName) sheet.entries[i] = entry.copy(grade = normalized)
+        }
+        writeSheet(sheet)
+        return load(today)
+    }
+
+    /**
+     * 新增一个**人工年级**（排在所有自动升年级的年级之后）。
+     *
+     * 为什么不给新增的年级也自动升年级：自动升年级靠"第几个年级 = 入学后第几年"，
+     * 新增的年级插不进这个序号（往末尾加会改变毕业门槛，往中间插会让所有班错位）。
+     * 人工年级里的班号按「1班」「2班」存，年级钉在清单里，想改名随时改。
+     */
+    @Synchronized
+    fun addGrade(rawName: String, today: LocalDate = LocalDate.now()): List<RoomInfo> {
+        val sheet = readSheet()
+        GradeRules.checkGradeName(rawName, sheet.allNames())?.let { throw IOException(it) }
+        sheet.grades += GradeDef(GradeRules.normalizeGradeName(rawName), coded = false)
+        writeSheet(sheet)
+        return load(today)
+    }
+
+    /**
+     * 删除一个人工年级。**里面还有班就不让删** —— 否则那些班会挂在一个
+     * 已经不存在的分组下，界面看不见、导出还在，像数据丢了。
+     * 自动升年级的年级不能删（它占着年级序号），只能改名。
+     */
+    @Synchronized
+    fun removeGrade(name: String, today: LocalDate = LocalDate.now()): List<RoomInfo> {
+        val sheet = readSheet()
+        val def = sheet.grades.firstOrNull { it.name == name }
+            ?: throw IOException("清单里没有「$name」这个年级")
+        if (def.coded) throw IOException("「$name」是自动升年级的年级，不能删除 —— 可以改名")
+        val count = load(today).count { it.grade == name }
+        if (count > 0) throw IOException("「$name」里还有 $count 个班，先把这些班删掉再删年级")
+        sheet.grades.removeAll { it.name == name }
+        writeSheet(sheet)
+        return load(today)
+    }
+
     // ------------------------------------------------------------------ 内部
 
     /** 清单里所有条目（扁平），给迁移预览用。 */
     @Synchronized
     fun entries(): List<RoomInfo> = load()
 
-    /** 学段的年级名表。顺序即年级顺序，迁移时靠它算"高一 = 本学年入学"。 */
+    /**
+     * 自动升年级的年级名表，顺序即年级顺序。
+     *
+     * 迁移时靠它算「高一 = 本学年入学」—— 所以只给 coded 的那几个，
+     * 人工年级不在学制内，班号没法（也不该）编成入学年。
+     */
     @Synchronized
-    fun gradeNames(): List<String> = SchoolRules.gradeNamesOf(readSheet().template)
+    fun gradeNames(): List<String> = readSheet().codedNames()
 
     private fun effectiveGrade(entry: Entry, today: LocalDate, names: List<String>): String =
         GradeRules.gradeLabelOf(entry.code, entry.grade, today, names)
@@ -253,6 +366,9 @@ class ClassRepository(private val file: File) {
     /** v2：扁平清单。 */
     private fun flatSheet(root: JSONObject, array: JSONArray): Sheet {
         val template = SchoolTemplate.of(root.optString("template"))
+        val grades = root.optJSONArray("grades")?.let { parseGrades(it) }
+            ?.takeIf { it.isNotEmpty() }
+            ?: defaultGrades(template)
         val entries = ArrayList<Entry>(array.length())
         for (i in 0 until array.length()) {
             val item = array.optJSONObject(i) ?: continue
@@ -267,7 +383,25 @@ class ClassRepository(private val file: File) {
         }
         val maxSeq = entries.maxOfOrNull { it.seq } ?: 0
         val nextSeq = root.optInt("nextSeq", maxSeq + 1).coerceAtLeast(maxSeq + 1)
-        return Sheet(template, nextSeq, entries)
+        return Sheet(template, nextSeq, entries, grades)
+    }
+
+    /**
+     * 读 `grades` 数组：`[{"name":"高一","coded":true}, ...]`。
+     *
+     * `coded` 缺省当 true：手改坏的 JSON 里少了这个字段时，宁可让它继续按
+     * 入学年推演（至少不会把编码班全甩进「已毕业」），也不要整批变成钉死的人工年级。
+     */
+    private fun parseGrades(array: JSONArray): MutableList<GradeDef> {
+        val grades = ArrayList<GradeDef>(array.length())
+        for (i in 0 until array.length()) {
+            val item = array.optJSONObject(i) ?: continue
+            val name = item.optString("name").trim()
+            if (name.isEmpty()) continue
+            if (grades.any { it.name == name }) continue
+            grades += GradeDef(name = name, coded = item.optBoolean("coded", true))
+        }
+        return grades
     }
 
     /**
@@ -296,7 +430,12 @@ class ClassRepository(private val file: File) {
             }
         }
         val maxSeq = entries.maxOfOrNull { it.seq } ?: 0
-        return Sheet(SchoolRules.templateOf(gradeNames), maxSeq + 1, entries)
+        val grades = gradeNames
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .map { GradeDef(it, coded = true) }
+            .toMutableList()
+        return Sheet(SchoolRules.templateOf(gradeNames), maxSeq + 1, entries, grades)
     }
 
     private fun writeSheet(sheet: Sheet) {
@@ -311,10 +450,20 @@ class ClassRepository(private val file: File) {
                 }
             )
         }
+        val gradeArray = JSONArray()
+        sheet.grades.forEach { def ->
+            gradeArray.put(
+                JSONObject().apply {
+                    put("name", def.name)
+                    put("coded", def.coded)
+                }
+            )
+        }
         val root = JSONObject().apply {
             put("version", VERSION)
             put("template", sheet.template.key)
             put("nextSeq", sheet.nextSeq)
+            put("grades", gradeArray)
             put("classes", array)
         }
         writeAtomically(file, root)
@@ -331,7 +480,8 @@ class ClassRepository(private val file: File) {
     private fun fallbackSheet(): Sheet = Sheet(
         template = SchoolTemplate.BLANK,
         nextSeq = 2,
-        entries = mutableListOf(Entry(1, "1班", "C1-01", "班级"))
+        entries = mutableListOf(Entry(1, "1班", "C1-01", "班级")),
+        grades = defaultGrades(SchoolTemplate.BLANK)
     )
 
     companion object {
@@ -361,14 +511,28 @@ class ClassRepository(private val file: File) {
                     seq += 1
                 }
             }
+            val gradeArray = JSONArray()
+            defaultGrades(template).forEach { def ->
+                gradeArray.put(
+                    JSONObject().apply {
+                        put("name", def.name)
+                        put("coded", def.coded)
+                    }
+                )
+            }
             val root = JSONObject().apply {
                 put("version", VERSION)
                 put("template", template.key)
                 put("nextSeq", seq)
+                put("grades", gradeArray)
                 put("classes", array)
             }
             writeAtomically(file, root)
         }
+
+        /** 模板展开成年级定义表：建校时铺的那几个年级都是**自动升年级**的。 */
+        fun defaultGrades(template: SchoolTemplate): MutableList<GradeDef> =
+            SchoolRules.gradeNamesOf(template).map { GradeDef(it, coded = true) }.toMutableList()
 
         private fun writeAtomically(target: File, root: JSONObject) {
             target.parentFile?.mkdirs()

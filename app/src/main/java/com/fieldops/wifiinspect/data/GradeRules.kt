@@ -65,6 +65,49 @@ object GradeRules {
     /** 既没编码、也没指定年级 —— 只可能出现在手改坏了的清单里。 */
     const val UNGROUPED_LABEL = "未分组"
 
+    /** 年级名上限。够写「高三年级（国际部）」，又不会把年级标题挤成两行。 */
+    const val MAX_GRADE_NAME_LENGTH = 12
+
+    /** 系统分组名，用户不能拿来当年级名（不然「已毕业」会和真年级撞在一起）。 */
+    private val RESERVED_GRADE_NAMES = setOf(GRADUATED_LABEL, NOT_STARTED_LABEL, UNGROUPED_LABEL)
+
+    private val CONTROL_CHARS = Regex("[\\p{Cntrl}]")
+    private val WHITESPACE_RUN = Regex("\\s+")
+
+    /**
+     * 年级名规范化：全角空格当空格、连续空白压成一个、去首尾。
+     *
+     * 和校名同一套理由：年级名判重是字符串相等，粘进来多一个空格，
+     * 界面上两条标题看起来一模一样，实际是「两个年级」。
+     */
+    fun normalizeGradeName(raw: String): String =
+        raw.replace('\u3000', ' ').trim().replace(WHITESPACE_RUN, " ")
+
+    /**
+     * 年级名能不能用。能用返回 null，不能返回**给用户看的**原因。
+     *
+     * [existing] 传清单里已有的年级名；[self] 传改名前的名字 —— 改成自己
+     * （或者只改了空格）不算撞名。
+     */
+    fun checkGradeName(raw: String, existing: Collection<String>, self: String? = null): String? {
+        // 控制字符要在规范化之前挡：\n 会被"压成空格"吞掉，吞掉之后
+        // 「高一\n」就悄悄变成了合法的「高一」
+        if (CONTROL_CHARS.containsMatchIn(raw)) return "年级名里不能有换行或制表符"
+
+        val name = normalizeGradeName(raw)
+        if (name.isEmpty()) return "请填年级名"
+        if (name.length > MAX_GRADE_NAME_LENGTH) return "年级名最多 $MAX_GRADE_NAME_LENGTH 个字"
+        if (name in RESERVED_GRADE_NAMES) return "「$name」是系统分组用的名字，换一个"
+
+        val selfName = self?.let { normalizeGradeName(it) }
+        val clash = existing.any {
+            val other = normalizeGradeName(it)
+            other == name && other != selfName
+        }
+        if (clash) return "已经有「$name」这个年级了"
+        return null
+    }
+
     private val DIGITS = Regex("^\\d+$")
 
     /**

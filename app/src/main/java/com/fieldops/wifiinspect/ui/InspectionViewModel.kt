@@ -13,6 +13,8 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.fieldops.wifiinspect.data.ClassMigration
 import com.fieldops.wifiinspect.data.ClassRepository
+import com.fieldops.wifiinspect.data.GradeDef
+import com.fieldops.wifiinspect.data.GradeRules
 import com.fieldops.wifiinspect.data.InspectionStore
 import com.fieldops.wifiinspect.data.FeishuClient
 import com.fieldops.wifiinspect.data.FeishuConfig
@@ -88,6 +90,13 @@ data class InspectionUiState(
     /** 界面上一律显示这个日期（2026-12-01），周次只作为落盘的目录名，不露面。 */
     val dateKey: String = "",
     val classes: List<RoomInfo> = emptyList(),
+    /**
+     * 清单里定义的所有年级（含暂时没有班的），顺序即显示顺序。
+     *
+     * 分组标题按它画，而不是按 [classes] 里出现过的年级反推：把某个年级的班
+     * 删光之后它得留在原地（带「＋ 添加」），否则就再也加不回这个年级了。
+     */
+    val gradeDefs: List<GradeDef> = emptyList(),
     /** 校名。来自 `schools.json`（[SchoolStore]），会出现在归档截图的标题行和导出文件名里。 */
     val school: String = "",
     val manifest: WeekManifest = WeekManifest.empty(""),
@@ -296,6 +305,7 @@ class InspectionViewModel(
                     // 一次性把老结构（weeks/）搬到新结构（periods/）。幂等，迁过就直接返回
                     migrator.migrateIfNeeded()
                     val classes = classRepository.load()
+                    val gradeDefs = classRepository.gradeDefs()
                     // 读的是**本周聚合**，不是单天 —— 周一测的班周二打开还得在
                     val snapshot = PeriodAggregator.aggregate(store, week)
                     val wifi = WifiStateHelper.read(getApplication())
@@ -303,10 +313,10 @@ class InspectionViewModel(
                     val ssidMap = roomMeta.loadWithMigration(store)
                     val daysWithData = store.daysWithManifest()
                     val termAnchor = termCalendar.load()
-                    Loaded(classes, snapshot, wifi, ssidMap, daysWithData, termAnchor)
+                    Loaded(classes, gradeDefs, snapshot, wifi, ssidMap, daysWithData, termAnchor)
                 }
             }
-            result.onSuccess { (classes, snapshot, wifi, ssidMap, daysWithData, termAnchor) ->
+            result.onSuccess { (classes, gradeDefs, snapshot, wifi, ssidMap, daysWithData, termAnchor) ->
                 val days = WeekUtil.daysOfWeek(week)
                 _state.update {
                     it.copy(
@@ -321,6 +331,7 @@ class InspectionViewModel(
                         termAnchor = termAnchor,
                         termWeekNo = termWeekNoOf(week, termAnchor),
                         classes = classes,
+                        gradeDefs = gradeDefs,
                         school = school.name,
                         manifest = snapshot.manifest,
                         dayOfRoom = snapshot.dayOfRoom,
@@ -498,6 +509,85 @@ class InspectionViewModel(
                 }
             }.onFailure { error ->
                 _state.update { it.copy(message = "删除失败：${error.message}") }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- 年级管理
+
+    /**
+     * 给年级改名。只改显示名：班级 id、已归档的截图、历史周记录、飞书里的
+     * 历史格子都不动；编码班号的年级改完名照样按入学年自动升。
+     */
+    fun renameGrade(oldName: String, newName: String) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val classes = classRepository.renameGrade(oldName, newName)
+                    Triple(true, classes, classRepository.gradeDefs())
+                }
+            }
+            result.onSuccess { (_, classes, defs) ->
+                val now = GradeRules.normalizeGradeName(newName)
+                _state.update {
+                    it.copy(
+                        classes = classes,
+                        gradeDefs = defs,
+                        message = if (now == oldName) "年级名没变" else "「$oldName」已改名为「$now」"
+                    )
+                }
+            }.onFailure { error ->
+                _state.update { it.copy(message = error.message ?: "改名失败") }
+            }
+        }
+    }
+
+    /**
+     * 新增一个人工年级。新年级不随学年自动升年级（自动升只对建校时那几个
+     * 编码班号的年级有效），里面的班号按「1班」「2班」存。
+     */
+    fun addGrade(name: String) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val classes = classRepository.addGrade(name)
+                    classes to classRepository.gradeDefs()
+                }
+            }
+            result.onSuccess { (classes, defs) ->
+                val now = GradeRules.normalizeGradeName(name)
+                _state.update {
+                    it.copy(
+                        classes = classes,
+                        gradeDefs = defs,
+                        message = "已新增年级「$now」，点它右边的「＋ 添加」加班"
+                    )
+                }
+            }.onFailure { error ->
+                _state.update { it.copy(message = error.message ?: "新增失败") }
+            }
+        }
+    }
+
+    /** 删除一个（空的）人工年级。校验在 [ClassRepository.removeGrade] 里，错误信息直接给人看。 */
+    fun removeGrade(name: String) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val classes = classRepository.removeGrade(name)
+                    classes to classRepository.gradeDefs()
+                }
+            }
+            result.onSuccess { (classes, defs) ->
+                _state.update {
+                    it.copy(
+                        classes = classes,
+                        gradeDefs = defs,
+                        message = "已删除年级「$name」"
+                    )
+                }
+            }.onFailure { error ->
+                _state.update { it.copy(message = error.message ?: "删除失败") }
             }
         }
     }
@@ -1433,6 +1523,7 @@ class InspectionViewModel(
 /** reload() 一次 IO 读回来的东西，省得拆成多次 withContext。 */
 private data class Loaded(
     val classes: List<RoomInfo>,
+    val gradeDefs: List<GradeDef>,
     val snapshot: PeriodSnapshot,
     val wifi: WifiState,
     val ssidMap: Map<String, String>,

@@ -74,6 +74,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.fieldops.wifiinspect.data.ClassMigration
+import com.fieldops.wifiinspect.data.GradeDef
 import com.fieldops.wifiinspect.data.GradeRules
 import com.fieldops.wifiinspect.data.RoomInfo
 import com.fieldops.wifiinspect.data.RoomRecord
@@ -100,6 +101,10 @@ fun RoomListScreen(
     onRetry: () -> Unit,
     onAddClass: (String, String) -> Unit,
     onRemoveClass: (RoomInfo) -> Unit,
+    /** 年级管理：改名 / 新增人工年级 / 删除空的人工年级。 */
+    onAddGrade: (String) -> Unit,
+    onRenameGrade: (String, String) -> Unit,
+    onRemoveGrade: (String) -> Unit,
     onOpenCalendar: () -> Unit,
     onBackToCurrentWeek: () -> Unit,
     /** 算一遍班号编码的迁移方案（只算不改），结果放 state.codePlan。 */
@@ -117,6 +122,7 @@ fun RoomListScreen(
     var addTarget by remember { mutableStateOf<String?>(null) }
     var deleteTarget by remember { mutableStateOf<RoomInfo?>(null) }
     var manageMode by rememberSaveable { mutableStateOf(false) }
+    var gradeMgrOpen by remember { mutableStateOf(false) }
 
     // 「全部完成」只在**刚刚变成**全完成的那一刻提示一次。
     //
@@ -196,7 +202,9 @@ fun RoomListScreen(
                     }
                 }
 
-                state.classes.isEmpty() -> CenterBox {
+                // 年级定义还在、只是班都被删光了：继续画网格，让空年级的
+                // 「＋ 添加」留在原地 —— 否则用户没地方把班加回这个年级
+                state.classes.isEmpty() && state.gradeDefs.isEmpty() -> CenterBox {
                     Text(
                         "这所学校还没有班级\n点年级右侧的「＋」加班级，或点标题退回学校列表",
                         style = MaterialTheme.typography.bodyLarge,
@@ -213,7 +221,8 @@ fun RoomListScreen(
                     onEnterManage = { manageMode = true },
                     onExitManage = { manageMode = false },
                     onDelete = { room -> deleteTarget = room },
-                    onPreviewCodes = onPreviewCodes
+                    onPreviewCodes = onPreviewCodes,
+                    onManageGrades = { gradeMgrOpen = true }
                 )
             }
         }
@@ -283,6 +292,17 @@ fun RoomListScreen(
             plan = plan,
             onConfirm = onApplyCodes,
             onDismiss = onDismissCodes
+        )
+    }
+
+    if (gradeMgrOpen) {
+        GradeManageDialog(
+            defs = state.gradeDefs,
+            countOf = { grade -> state.classesOf(grade).size },
+            onAdd = onAddGrade,
+            onRename = onRenameGrade,
+            onRemove = onRemoveGrade,
+            onDismiss = { gradeMgrOpen = false }
         )
     }
 }
@@ -594,9 +614,16 @@ private fun ClassGrid(
     onEnterManage: () -> Unit,
     onExitManage: () -> Unit,
     onDelete: (RoomInfo) -> Unit,
-    onPreviewCodes: () -> Unit
+    onPreviewCodes: () -> Unit,
+    onManageGrades: () -> Unit
 ) {
-    val grades = remember(state.classes) { state.classes.map { it.grade }.distinct() }
+    // 年级标题按清单里定义的来（含暂时没班的），再补上 load() 排出来的特殊分组
+    // （已毕业 / 未入学 / 未分组）。以前只从班级反推，年级一旦被删空就再也加不回去
+    val grades = remember(state.classes, state.gradeDefs) {
+        val defined = state.gradeDefs.map { it.name }
+        val extra = state.classes.map { it.grade }.distinct().filter { it !in defined }
+        if (defined.isEmpty()) extra else defined + extra
+    }
 
     LazyVerticalGrid(
         columns = GridCells.Fixed(4),
@@ -619,7 +646,10 @@ private fun ClassGrid(
         // 班号编码只在管理模式下露出来：它是"整理清单"的动作，不该占着日常巡检的注意力
         if (manageMode) {
             item(key = "codes", span = { GridItemSpan(maxLineSpan) }) {
-                CodeBanner(onClick = onPreviewCodes)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CodeBanner(onClick = onPreviewCodes)
+                    GradeBanner(onClick = onManageGrades)
+                }
             }
         }
 
@@ -670,7 +700,7 @@ private fun ClassGrid(
         item(key = "hint", span = { GridItemSpan(maxLineSpan) }) {
             Text(
                 text = if (manageMode) {
-                    "管理模式：点格子右上角的 × 移除班级；点「完成」或空白处退出"
+                    "管理模式：点格子右上角的 × 移除班级；点上面「年级管理」改年级名 / 增删年级；点「完成」或空白处退出"
                 } else {
                     "点年级右侧的「＋」加班级；要移除班级点顶部「管理」\n" +
                         "格子第二行是这个班的 WiFi 名，蓝色 = 与你当前连的一致"
@@ -684,6 +714,222 @@ private fun ClassGrid(
                 modifier = Modifier.padding(top = 10.dp, bottom = 4.dp)
             )
         }
+    }
+}
+
+/**
+ * 管理模式下那条「年级管理」横幅。
+ *
+ * 改名、新增人工年级、删空的人工年级都从这里进 —— 同样是一学期动一次的事，
+ * 和「班号编码」并排放在管理模式的顶上。
+ */
+@Composable
+private fun GradeBanner(onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(scheme.secondaryContainer)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "年级管理",
+            style = MaterialTheme.typography.labelLarge,
+            color = scheme.onSecondaryContainer,
+            fontWeight = FontWeight.Bold
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = "改名 · 加年级 · 删空年级",
+            style = MaterialTheme.typography.labelSmall,
+            color = scheme.onSecondaryContainer.copy(alpha = 0.85f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            text = "打开 ›",
+            style = MaterialTheme.typography.labelMedium,
+            color = scheme.onSecondaryContainer,
+            fontWeight = FontWeight.Medium
+        )
+    }
+}
+
+/**
+ * 年级管理：改名 / 新增人工年级 / 删除空的人工年级。
+ *
+ * 两条边界写死在 [ClassRepository] 里，这里只是**提前拦住 + 说清为什么**：
+ * - 自动升年级的年级（建校时那几个）只能改名：它占着年级序号（第几个年级 =
+ *   入学后第几年），删掉或插入会让所有编码班的年级集体错位；
+ * - 新增的年级是「人工年级」：年级钉在清单里，不随学年滚动；里面还有班时不能删
+ *   （否则那些班会挂在一个已经不在清单里的分组下）。
+ */
+@Composable
+private fun GradeManageDialog(
+    defs: List<GradeDef>,
+    countOf: (String) -> Int,
+    onAdd: (String) -> Unit,
+    onRename: (String, String) -> Unit,
+    onRemove: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    // 两个子页面共用一套草稿：正在改名的旧名（null = 没在改名）、是不是在新增
+    var editing by remember { mutableStateOf<String?>(null) }
+    var adding by remember { mutableStateOf(false) }
+    var draft by remember { mutableStateOf("") }
+    var notice by remember { mutableStateOf<String?>(null) }
+
+    val target = editing
+    if (target != null || adding) {
+        val close = {
+            editing = null
+            adding = false
+            draft = ""
+            notice = null
+        }
+        AlertDialog(
+            onDismissRequest = close,
+            title = { Text(if (target != null) "给「$target」改名" else "新增年级") },
+            text = {
+                Column {
+                    Text(
+                        text = if (target != null) {
+                            "只改显示名：已归档的截图、记录、历史周都不会动。" +
+                                if (defs.firstOrNull { it.name == target }?.coded == true) {
+                                    "\n这是自动升年级的年级，改名后照样按入学年自动升。"
+                                } else {
+                                    ""
+                                }
+                        } else {
+                            "新增的年级是「人工年级」：班号填「1」「2」这种，年级不随学年自动升。" +
+                                "\n按入学年自动升年级只对建校时的那几个年级有效。"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = {
+                            draft = it
+                            notice = null
+                        },
+                        singleLine = true,
+                        isError = notice != null,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    notice?.let { msg ->
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = msg,
+                            color = scheme.error,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = draft.isNotBlank(),
+                    onClick = {
+                        val error = GradeRules.checkGradeName(draft, defs.map { it.name }, self = target)
+                        if (error != null) {
+                            notice = error
+                        } else {
+                            val name = GradeRules.normalizeGradeName(draft)
+                            if (target != null) onRename(target, name) else onAdd(name)
+                            close()
+                        }
+                    }
+                ) {
+                    Text(if (target != null) "改名" else "添加")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = close) { Text("取消") }
+            }
+        )
+    } else {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("年级管理") },
+            text = {
+                Column {
+                    Text(
+                        text = "「自动升」的年级按入学年推年级，只能改名；" +
+                            "「人工」年级可以新增、改名，空了才能删。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    LazyColumn(Modifier.heightIn(max = 300.dp)) {
+                        listItems(items = defs, key = { it.name }) { def ->
+                            val count = countOf(def.name)
+                            Row(
+                                Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(def.name, style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        text = (if (def.coded) "自动升年级" else "人工年级") + " · $count 个班",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = scheme.onSurfaceVariant
+                                    )
+                                }
+                                TextButton(
+                                    onClick = {
+                                        editing = def.name
+                                        adding = false
+                                        draft = def.name
+                                        notice = null
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 6.dp)
+                                ) {
+                                    Text("改名", fontSize = 13.sp)
+                                }
+                                if (!def.coded) {
+                                    if (count == 0) {
+                                        TextButton(
+                                            onClick = { onRemove(def.name) },
+                                            contentPadding = PaddingValues(horizontal = 6.dp)
+                                        ) {
+                                            Text("删除", fontSize = 13.sp, color = scheme.error)
+                                        }
+                                    } else {
+                                        Text(
+                                            text = "有班不能删",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = scheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = {
+                            adding = true
+                            editing = null
+                            draft = ""
+                            notice = null
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("＋ 新增年级")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = onDismiss) { Text("完成") }
+            }
+        )
     }
 }
 
