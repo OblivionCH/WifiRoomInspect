@@ -80,9 +80,12 @@ import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.fieldops.wifiinspect.data.AutoFlowHint
+import com.fieldops.wifiinspect.data.RoomGroups
 import com.fieldops.wifiinspect.data.RoomInfo
 import com.fieldops.wifiinspect.data.RoomRecord
 import com.fieldops.wifiinspect.data.ShotRecord
+import com.fieldops.wifiinspect.data.SsidRules
 import com.fieldops.wifiinspect.data.TestApp
 import com.fieldops.wifiinspect.data.TestAppPrefs
 import com.fieldops.wifiinspect.data.WifiState
@@ -118,6 +121,8 @@ fun RoomDetailScreen(
     onBack: () -> Unit,
     onPickClass: () -> Unit,
     onRememberSsid: () -> Unit,
+    /** 详情页「手动设置」保存单个班的 SSID 与楼层分组（1.15.0）。 */
+    onSaveRoomMeta: (String, String) -> Unit,
     onConnectWifi: () -> Unit,
     onArchive: (Uri) -> Unit,
     onCaptureNet: (Bitmap) -> Unit,
@@ -145,6 +150,12 @@ fun RoomDetailScreen(
     var previewFile by remember { mutableStateOf<File?>(null) }
     var showAppPicker by remember { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<ShotRecord?>(null) }
+    var showSsidDialog by remember { mutableStateOf(false) }
+    // 「附近的设备」权限（Android 13+）：自动流程提示里要显示是不是缺它，
+    // 授权返回 / 从设置页回来都要重读（Refresh 只改 WiFi 状态，权限没变时状态流不会发射）
+    var nearbyGranted by remember {
+        mutableStateOf(WifiStateHelper.hasNearbyWifiPermission(context))
+    }
 
     val appPrefs = remember(context) { TestAppPrefs(context) }
     var testApp by remember { mutableStateOf(appPrefs.load()) }
@@ -172,12 +183,29 @@ fun RoomDetailScreen(
     val nearbyLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
+        nearbyGranted = granted
         if (granted) {
             onConnectWifi()
         } else {
             Toast.makeText(
                 context,
                 "没有「附近的设备」权限，连不了 WiFi，可以改用系统 WiFi 列表",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    // 自动流程提示里的「去授权」：只申请权限，不顺手发起连接
+    val nearbyHintLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        nearbyGranted = granted
+        if (granted) {
+            onRefreshWifi()
+        } else {
+            Toast.makeText(
+                context,
+                "没有「附近的设备」权限，自动连 WiFi 用不了",
                 Toast.LENGTH_LONG
             ).show()
         }
@@ -209,7 +237,10 @@ fun RoomDetailScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) onRefreshWifi()
+            if (event == Lifecycle.Event.ON_RESUME) {
+                nearbyGranted = WifiStateHelper.hasNearbyWifiPermission(context)
+                onRefreshWifi()
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -294,8 +325,14 @@ fun RoomDetailScreen(
             item("network") {
                 NetworkCard(
                     wifi = state.wifi,
+                    record = record,
                     testApp = testApp,
                     expectedSsid = state.ssidOf(room),
+                    groupLabel = state.groupOf(room),
+                    currentWeek = state.isCurrentWeek,
+                    nearbyGranted = nearbyGranted,
+                    wifiSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q,
+                    netRunning = state.netRunning,
                     wifiConnecting = state.wifiConnecting,
                     wifiConnectingSsid = state.wifiConnectingSsid,
                     autoConnectWifi = autoConnectWifi,
@@ -308,6 +345,13 @@ fun RoomDetailScreen(
                     onChangeApp = { showAppPicker = true },
                     onRefresh = onRefreshWifi,
                     onRememberSsid = onRememberSsid,
+                    onEditSsid = { showSsidDialog = true },
+                    onRequestNearby = {
+                        // 常量在低版本上会被内联成字符串，但仍显式判版本（lint 的 InlinedApi）
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            nearbyHintLauncher.launch(Manifest.permission.NEARBY_WIFI_DEVICES)
+                        }
+                    },
                     onRequestPermission = {
                         locationLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
                     },
@@ -367,6 +411,19 @@ fun RoomDetailScreen(
                 )
             }
         }
+    }
+
+    if (showSsidDialog) {
+        RoomSsidDialog(
+            room = room,
+            currentSsid = state.ssidOf(room).orEmpty(),
+            currentGroup = state.groupOf(room).orEmpty(),
+            onSave = { ssid, group ->
+                onSaveRoomMeta(ssid, group)
+                showSsidDialog = false
+            },
+            onDismiss = { showSsidDialog = false }
+        )
     }
 
     previewFile?.let { file ->
@@ -507,8 +564,14 @@ private fun DetailHeader(
 @Composable
 private fun NetworkCard(
     wifi: WifiState,
+    record: RoomRecord?,
     testApp: TestApp?,
     expectedSsid: String?,
+    groupLabel: String?,
+    currentWeek: Boolean,
+    nearbyGranted: Boolean,
+    wifiSupported: Boolean,
+    netRunning: Boolean,
     wifiConnecting: Boolean,
     wifiConnectingSsid: String?,
     autoConnectWifi: Boolean,
@@ -521,10 +584,42 @@ private fun NetworkCard(
     onChangeApp: () -> Unit,
     onRefresh: () -> Unit,
     onRememberSsid: () -> Unit,
+    onEditSsid: () -> Unit,
+    onRequestNearby: () -> Unit,
     onRequestPermission: () -> Unit,
     onOpenLocationSettings: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
+
+    // 自动流程（自动连 WiFi / 自动测速归档）此刻被什么挡着 —— 规则在纯函数里，有单测
+    val flowHint = AutoFlowHint.of(
+        AutoFlowHint.Input(
+            currentWeek = currentWeek,
+            autoConnect = autoConnectWifi,
+            autoInspect = autoInspect,
+            supported = wifiSupported,
+            nearbyGranted = nearbyGranted,
+            connecting = wifiConnecting,
+            running = netRunning,
+            connected = wifi.connected,
+            currentSsid = if (wifi.connected) wifi.ssid else null,
+            needsPermission = wifi.needsPermission,
+            locationOff = wifi.locationOff,
+            expectedSsid = expectedSsid,
+            hasNet = record?.net != null,
+            hasShot = record?.shots?.isNotEmpty() == true
+        )
+    )
+    val handleHintAction: (AutoFlowHint.Action) -> Unit = { action ->
+        when (action) {
+            AutoFlowHint.Action.REQUEST_NEARBY -> onRequestNearby()
+            AutoFlowHint.Action.REQUEST_LOCATION -> onRequestPermission()
+            AutoFlowHint.Action.OPEN_LOCATION_SETTINGS -> onOpenLocationSettings()
+            AutoFlowHint.Action.CONNECT_WIFI -> onConnectWifi()
+            AutoFlowHint.Action.EDIT_SSID -> onEditSsid()
+            AutoFlowHint.Action.NONE -> Unit
+        }
+    }
 
     val dotColor = if (wifi.connected) scheme.primary else scheme.error
     val statusText = when {
@@ -793,6 +888,29 @@ private fun NetworkCard(
             }
         }
 
+        // 班级级 WiFi / 分组（1.15.0）：显示 + 手动设置入口。
+        // 学校手里那张「教室 ↔ SSID」表上的值和现场连到的可能对不上，这里可以直接改，
+        // 不用等连上那个网才记得住
+        Spacer(Modifier.height(4.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = "本班 WiFi / 楼层分组",
+                    fontSize = 11.sp,
+                    color = scheme.onSurfaceVariant
+                )
+                Text(
+                    text = "${expectedSsid ?: "未设置"} · ${groupLabel ?: "未分组"}",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (expectedSsid == null) scheme.error else scheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            LinkAction(text = "手动设置", onClick = onEditSsid)
+        }
+
         // 选班自动连：从列表点进一个班就自动切到它绑的 WiFi。系统每次都会弹确认框，
         // 有些人只想看数据不想被弹 —— 留个关掉的口子，关掉后仍可手动点上面的按钮
         Spacer(Modifier.height(4.dp))
@@ -844,7 +962,97 @@ private fun NetworkCard(
                 onCheckedChange = onAutoInspectChange
             )
         }
+
+        // 自动流程为什么没跑（1.15.0）：开关开着却什么都没发生时，把原因和下一步写在这里
+        if (flowHint != null) {
+            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = flowHint.text,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                    color = if (flowHint.blocked) scheme.error else scheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                if (flowHint.action != AutoFlowHint.Action.NONE) {
+                    LinkAction(
+                        text = flowHint.actionLabel,
+                        onClick = { handleHintAction(flowHint.action) }
+                    )
+                }
+            }
+        }
     }
+}
+
+/**
+ * 手动设置本班 WiFi / 楼层分组（1.15.0）。
+ *
+ * 两个输入框都可以留空：清空 SSID 后进班不会自动连、也不会自动测速（和「从没记过」一样）；
+ * 清空分组只是把它移出楼层/路线分组视图。SSID 的校验（32 字节上限等）实时显示，
+ * 不合法时保存按钮直接不可点 —— 不让用户点了才知道失败。
+ */
+@Composable
+private fun RoomSsidDialog(
+    room: RoomInfo,
+    currentSsid: String,
+    currentGroup: String,
+    onSave: (String, String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    var ssid by remember { mutableStateOf(currentSsid) }
+    var group by remember { mutableStateOf(currentGroup) }
+    val ssidError = if (ssid.isBlank()) null else SsidRules.validate(ssid)
+    val groupError = RoomGroups.validate(group)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("${room.fullName} 的 WiFi") },
+        text = {
+            Column {
+                Text(
+                    text = "手动填这个班应该连的 WiFi 名。留空表示清除 —— 清除后进班不会自动连，" +
+                        "也不会自动测速，需要手动操作。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = ssid,
+                    onValueChange = { ssid = it },
+                    label = { Text("本班 WiFi（SSID）") },
+                    singleLine = true,
+                    isError = ssidError != null,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                ssidError?.let {
+                    Text(it, color = scheme.error, style = MaterialTheme.typography.labelSmall)
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = group,
+                    onValueChange = { group = it },
+                    label = { Text("楼层 / 路线分组（可选）") },
+                    singleLine = true,
+                    isError = groupError != null,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                groupError?.let {
+                    Text(it, color = scheme.error, style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = ssidError == null && groupError == null,
+                onClick = { onSave(ssid.trim(), group.trim()) }
+            ) { Text("保存") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        }
+    )
 }
 
 /**

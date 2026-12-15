@@ -243,7 +243,8 @@ private fun SchoolApp(
             onApplyCodes = vm::applyCodePlan,
             onDismissCodes = vm::dismissCodePlan,
             onOpenSchoolPicker = { showSchoolPicker = true },
-            onOpenFeishu = { showFeishu = true }
+            onOpenFeishu = { showFeishu = true },
+            onApplyMeta = { patch, note -> vm.applyRoomMeta(patch, note) }
         )
 
 
@@ -309,6 +310,7 @@ private fun SchoolApp(
             onBack = { selectedRoomId = null },
             onPickClass = { showPicker = true },
             onRememberSsid = { vm.rememberCurrentSsid(selectedRoom) },
+            onSaveRoomMeta = { ssid, group -> vm.saveRoomMeta(selectedRoom, ssid, group) },
             onConnectWifi = { vm.connectRoomWifi(selectedRoom) },
             onArchive = { uri -> vm.archiveFromPicker(selectedRoom, uri) },
             onCaptureNet = { bitmap -> vm.archiveNetBitmap(selectedRoom, bitmap) },

@@ -80,6 +80,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.fieldops.wifiinspect.data.ClassMigration
 import com.fieldops.wifiinspect.data.GradeRules
+import com.fieldops.wifiinspect.data.RoomGroups
 import com.fieldops.wifiinspect.data.RoomInfo
 import com.fieldops.wifiinspect.data.RoomRecord
 import com.fieldops.wifiinspect.data.WeeklySummary
@@ -120,7 +121,9 @@ fun RoomListScreen(
     /** 点标题上的校名（▾）—— 切换学校 / 管理学校都从这个弹层走。 */
     onOpenSchoolPicker: () -> Unit,
     /** 点头部那条飞书状态行 —— 配置 / 立即同步 / 初始化周行。 */
-    onOpenFeishu: () -> Unit
+    onOpenFeishu: () -> Unit,
+    /** 批量保存班级级 WiFi / 楼层分组修改（1.15.0）；第二个参数是保存后的提示，null 用默认文案。 */
+    onApplyMeta: (RoomMetaPatch, String?) -> Unit
 ) {
     val context = LocalContext.current
 
@@ -130,6 +133,10 @@ fun RoomListScreen(
     var gradeMgrOpen by remember { mutableStateOf(false) }
     // 本周巡检小结的文本；非空时弹窗显示并提供一键复制（1.14.0）
     var summaryText by remember { mutableStateOf<String?>(null) }
+    // 列表按「年级」还是「楼层/路线分组」显示（1.15.0，只在本会话记住；没设过分组时不显示切换）
+    var groupView by rememberSaveable { mutableStateOf(false) }
+    var showSsidTable by remember { mutableStateOf(false) }
+    var showSsidRule by remember { mutableStateOf(false) }
 
     // 「全部完成」只在**刚刚变成**全完成的那一刻提示一次。
     //
@@ -234,13 +241,17 @@ fun RoomListScreen(
                 else -> ClassGrid(
                     state = state,
                     manageMode = manageMode,
+                    groupView = groupView && !manageMode && state.groupMap.isNotEmpty(),
+                    onSetGroupView = { groupView = it },
                     onRoomClick = onRoomClick,
                     onAdd = { grade -> addTarget = grade },
                     onEnterManage = { manageMode = true },
                     onExitManage = { manageMode = false },
                     onDelete = { room -> deleteTarget = room },
                     onPreviewCodes = onPreviewCodes,
-                    onManageGrades = { gradeMgrOpen = true }
+                    onManageGrades = { gradeMgrOpen = true },
+                    onOpenSsidTable = { showSsidTable = true },
+                    onOpenSsidRule = { showSsidRule = true }
                 )
             }
         }
@@ -327,6 +338,26 @@ fun RoomListScreen(
 
     summaryText?.let { text ->
         WeeklySummaryDialog(text = text, onDismiss = { summaryText = null })
+    }
+
+    if (showSsidTable) {
+        SsidMapDialog(
+            classes = state.classes,
+            ssidMap = state.ssidMap,
+            groupMap = state.groupMap,
+            onApply = onApplyMeta,
+            onDismiss = { showSsidTable = false }
+        )
+    }
+
+    if (showSsidRule) {
+        SsidRuleDialog(
+            classes = state.classes,
+            ssidMap = state.ssidMap,
+            groupMap = state.groupMap,
+            onApply = onApplyMeta,
+            onDismiss = { showSsidRule = false }
+        )
     }
 }
 
@@ -649,13 +680,17 @@ private fun ProgressBar(
 private fun ClassGrid(
     state: InspectionUiState,
     manageMode: Boolean,
+    groupView: Boolean,
+    onSetGroupView: (Boolean) -> Unit,
     onRoomClick: (RoomInfo) -> Unit,
     onAdd: (String) -> Unit,
     onEnterManage: () -> Unit,
     onExitManage: () -> Unit,
     onDelete: (RoomInfo) -> Unit,
     onPreviewCodes: () -> Unit,
-    onManageGrades: () -> Unit
+    onManageGrades: () -> Unit,
+    onOpenSsidTable: () -> Unit,
+    onOpenSsidRule: () -> Unit
 ) {
     // 年级标题按清单里定义的来（含暂时没班的），再补上 load() 排出来的特殊分组
     // （已毕业 / 未入学 / 未分组）。以前只从班级反推，年级一旦被删空就再也加不回去
@@ -689,33 +724,79 @@ private fun ClassGrid(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     CodeBanner(onClick = onPreviewCodes)
                     GradeBanner(onClick = onManageGrades)
+                    SsidManageRow(
+                        onOpenTable = onOpenSsidTable,
+                        onOpenRule = onOpenSsidRule
+                    )
                 }
             }
         }
 
-        grades.forEach { grade ->
-            item(
-                key = "grade-$grade",
-                span = { GridItemSpan(maxLineSpan) }
-            ) {
-                GradeHeader(
-                    grade = grade,
-                    done = state.doneCountOf(grade),
-                    total = state.classesOf(grade).size,
-                    onAdd = { onAdd(grade) }
+        // 设过分组才出现「按年级 / 按楼层分组」切换；管理模式强制按年级（加班、删除都按年级组织）
+        if (!manageMode && state.groupMap.isNotEmpty()) {
+            item(key = "group-tabs", span = { GridItemSpan(maxLineSpan) }) {
+                GroupTabs(
+                    groupView = groupView,
+                    onGrade = { onSetGroupView(false) },
+                    onGroup = { onSetGroupView(true) }
                 )
             }
-            items(items = state.classesOf(grade), key = { it.id }) { room ->
-                ClassTile(
-                    room = room,
-                    record = state.manifest.rooms[room.id],
-                    expectedSsid = state.ssidOf(room),
-                    currentSsid = state.wifi.ssid,
-                    manageMode = manageMode,
-                    onClick = { onRoomClick(room) },
-                    onLongPress = onEnterManage,
-                    onDelete = { onDelete(room) }
-                )
+        }
+
+        if (groupView) {
+            // 按楼层 / 路线分组显示：分组顺序按名字里的数字自然排，没设分组的归「未分组」。
+            // 这个视图只管看和点进去，不提供「＋ 添加」—— 班级归属年级，加班要切回按年级
+            val sections = RoomGroups.sections(state.classes) { state.groupOf(it) }
+            sections.forEach { section ->
+                item(
+                    key = "group-${section.name}",
+                    span = { GridItemSpan(maxLineSpan) }
+                ) {
+                    GradeHeader(
+                        grade = section.name,
+                        done = section.rooms.count { state.manifest.rooms[it.id]?.done == true },
+                        total = section.rooms.size,
+                        onAdd = null
+                    )
+                }
+                items(items = section.rooms, key = { it.id }) { room ->
+                    ClassTile(
+                        room = room,
+                        record = state.manifest.rooms[room.id],
+                        expectedSsid = state.ssidOf(room),
+                        currentSsid = state.wifi.ssid,
+                        manageMode = manageMode,
+                        onClick = { onRoomClick(room) },
+                        onLongPress = onEnterManage,
+                        onDelete = { onDelete(room) }
+                    )
+                }
+            }
+        } else {
+            grades.forEach { grade ->
+                item(
+                    key = "grade-$grade",
+                    span = { GridItemSpan(maxLineSpan) }
+                ) {
+                    GradeHeader(
+                        grade = grade,
+                        done = state.doneCountOf(grade),
+                        total = state.classesOf(grade).size,
+                        onAdd = { onAdd(grade) }
+                    )
+                }
+                items(items = state.classesOf(grade), key = { it.id }) { room ->
+                    ClassTile(
+                        room = room,
+                        record = state.manifest.rooms[room.id],
+                        expectedSsid = state.ssidOf(room),
+                        currentSsid = state.wifi.ssid,
+                        manageMode = manageMode,
+                        onClick = { onRoomClick(room) },
+                        onLongPress = onEnterManage,
+                        onDelete = { onDelete(room) }
+                    )
+                }
             }
         }
 
@@ -739,11 +820,17 @@ private fun ClassGrid(
 
         item(key = "hint", span = { GridItemSpan(maxLineSpan) }) {
             Text(
-                text = if (manageMode) {
-                    "管理模式：点格子右上角的 × 移除班级；点上面「年级管理」改年级名 / 增删年级；点「完成」或空白处退出"
-                } else {
-                    "点年级右侧的「＋」加班级；要移除班级点顶部「管理」\n" +
-                        "格子第二行是这个班的 WiFi 名，蓝色 = 与你当前连的一致"
+                text = when {
+                    manageMode ->
+                        "管理模式：点格子右上角的 × 移除班级；点上面「年级管理」改年级名 / 增删年级；" +
+                            "「WiFi 对应表」逐班改 SSID / 楼层分组或粘贴导入，「按规律设 WiFi」按楼层批量生成；" +
+                            "点「完成」或空白处退出"
+                    groupView ->
+                        "当前按楼层 / 路线分组显示（只读视图，不提供加班）；要加班或删除请切回「按年级」\n" +
+                            "格子第二行是这个班的 WiFi 名，蓝色 = 与你当前连的一致"
+                    else ->
+                        "点年级右侧的「＋」加班级；要移除班级点顶部「管理」\n" +
+                            "格子第二行是这个班的 WiFi 名，蓝色 = 与你当前连的一致"
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = if (manageMode) {
@@ -1110,8 +1197,101 @@ private fun LegendItem(color: Color, label: String) {    Row(verticalAlignment =
     }
 }
 
+/**
+ * 管理模式下并排两个入口（1.15.0）：
+ * - 「WiFi 对应表」：逐班改 SSID / 楼层分组，或从「教室 ↔ SSID」表粘贴导入
+ * - 「按规律设 WiFi」：选一个楼层分组，按模板批量生成 SSID
+ *
+ * 和「班号编码」「年级管理」一样是整理清单的动作，所以只在管理模式出现。
+ */
 @Composable
-private fun GradeHeader(grade: String, done: Int, total: Int, onAdd: () -> Unit) {
+private fun SsidManageRow(onOpenTable: () -> Unit, onOpenRule: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        ManageCard(
+            title = "WiFi 对应表",
+            subtitle = "逐班改 / 粘贴导入",
+            modifier = Modifier.weight(1f),
+            onClick = onOpenTable
+        )
+        ManageCard(
+            title = "按规律设 WiFi",
+            subtitle = "按楼层批量生成",
+            modifier = Modifier.weight(1f),
+            onClick = onOpenRule
+        )
+    }
+}
+
+@Composable
+private fun ManageCard(
+    title: String,
+    subtitle: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    Column(
+        modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(scheme.primaryContainer)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 8.dp)
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelLarge,
+            color = scheme.onPrimaryContainer,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = subtitle,
+            style = MaterialTheme.typography.labelSmall,
+            color = scheme.onPrimaryContainer.copy(alpha = 0.8f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+/** 列表分组切换：按年级 / 按楼层·路线。只在设过分组时出现。 */
+@Composable
+private fun GroupTabs(groupView: Boolean, onGrade: () -> Unit, onGroup: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text("分组：", fontSize = 11.sp, color = scheme.onSurfaceVariant)
+        TabPill("按年级", selected = !groupView, onClick = onGrade)
+        Spacer(Modifier.width(6.dp))
+        TabPill("按楼层 / 路线", selected = groupView, onClick = onGroup)
+    }
+}
+
+@Composable
+private fun TabPill(label: String, selected: Boolean, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Text(
+        text = label,
+        fontSize = 12.sp,
+        fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+        color = if (selected) scheme.onPrimary else scheme.onSurfaceVariant,
+        maxLines = 1,
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(if (selected) scheme.primary else scheme.surfaceVariant)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 5.dp)
+    )
+}
+
+@Composable
+private fun GradeHeader(grade: String, done: Int, total: Int, onAdd: (() -> Unit)?) {
     val scheme = MaterialTheme.colorScheme
     Row(
         Modifier
@@ -1139,8 +1319,10 @@ private fun GradeHeader(grade: String, done: Int, total: Int, onAdd: () -> Unit)
                 .height(1.dp)
                 .background(scheme.outline.copy(alpha = 0.25f))
         )
-        TextButton(onClick = onAdd, contentPadding = PaddingValues(horizontal = 8.dp)) {
-            Text("＋ 添加", style = MaterialTheme.typography.labelLarge)
+        if (onAdd != null) {
+            TextButton(onClick = onAdd, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                Text("＋ 添加", style = MaterialTheme.typography.labelLarge)
+            }
         }
     }
 }

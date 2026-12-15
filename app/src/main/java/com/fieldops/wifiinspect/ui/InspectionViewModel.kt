@@ -33,6 +33,7 @@ import com.fieldops.wifiinspect.data.PeriodAggregator
 import com.fieldops.wifiinspect.data.PeriodMigrator
 import com.fieldops.wifiinspect.data.PeriodSnapshot
 import com.fieldops.wifiinspect.data.ProbeStage
+import com.fieldops.wifiinspect.data.RoomGroups
 import com.fieldops.wifiinspect.data.RoomInfo
 import com.fieldops.wifiinspect.data.RoomMetaStore
 import com.fieldops.wifiinspect.data.RoomMarks
@@ -41,6 +42,7 @@ import com.fieldops.wifiinspect.data.RoomStatus
 import com.fieldops.wifiinspect.data.SchoolEntry
 import com.fieldops.wifiinspect.data.SchoolStore
 import com.fieldops.wifiinspect.data.ShotRecord
+import com.fieldops.wifiinspect.data.SsidRules
 import com.fieldops.wifiinspect.data.StatusReport
 import com.fieldops.wifiinspect.data.TermAnchor
 import com.fieldops.wifiinspect.data.TermCalendar
@@ -116,6 +118,11 @@ data class InspectionUiState(
      * 改成按天落盘后每天都会重写一遍，翻历史周还会读到那一周的旧值。
      */
     val ssidMap: Map<String, String> = emptyMap(),
+    /**
+     * 班级 id → 楼层 / 路线分组名（1.15.0，见 [RoomMetaStore.Meta.groups]）。
+     * 列表页按分组显示、按规律批量设 SSID 都读它；没设过的班不在表里。
+     */
+    val groupMap: Map<String, String> = emptyMap(),
     val busy: Boolean = false,
     val message: String? = null,
     val loadError: String? = null,
@@ -211,6 +218,9 @@ data class InspectionUiState(
 
     /** 这个班应该连的 WiFi；没记过时为 null。 */
     fun ssidOf(room: RoomInfo): String? = ssidMap[room.id]
+
+    /** 这个班所在的楼层 / 路线分组；没设过为 null。 */
+    fun groupOf(room: RoomInfo): String? = RoomGroups.normalize(groupMap[room.id])
 
     fun classesOf(grade: String): List<RoomInfo> = classes.filter { it.grade == grade }
 
@@ -356,13 +366,13 @@ class InspectionViewModel(
                     val snapshot = PeriodAggregator.aggregate(store, week)
                     val wifi = WifiStateHelper.read(getApplication())
                     // 首次会顺手把老数据里散在各周 manifest 的 expectedSsid 搬过来
-                    val ssidMap = roomMeta.loadWithMigration(store)
+                    val meta = roomMeta.loadWithMigration(store)
                     val daysWithData = store.daysWithManifest()
                     val termAnchor = termCalendar.load()
-                    Loaded(classes, gradeDefs, snapshot, wifi, ssidMap, daysWithData, termAnchor)
+                    Loaded(classes, gradeDefs, snapshot, wifi, meta, daysWithData, termAnchor)
                 }
             }
-            result.onSuccess { (classes, gradeDefs, snapshot, wifi, ssidMap, daysWithData, termAnchor) ->
+            result.onSuccess { (classes, gradeDefs, snapshot, wifi, meta, daysWithData, termAnchor) ->
                 val days = WeekUtil.daysOfWeek(week)
                 _state.update {
                     it.copy(
@@ -382,7 +392,8 @@ class InspectionViewModel(
                         manifest = snapshot.manifest,
                         dayOfRoom = snapshot.dayOfRoom,
                         wifi = mergeWifi(wifi),
-                        ssidMap = ssidMap,
+                        ssidMap = meta.ssids,
+                        groupMap = meta.groups,
                         linkedSsid = wifiConnector.connectedSsid()
                     )
                 }
@@ -938,6 +949,82 @@ class InspectionViewModel(
                 )
             }
         }
+    }
+
+    // ---------------------------------------------------------------- 班级级 WiFi / 分组设置（1.15.0）
+
+    /**
+     * 一次写入一批班级级设置（SSID / 楼层分组），供「WiFi 对应表」「按规律设 WiFi」调。
+     *
+     * 和历史周无关：这是班级配置，不是某一周的数据，所以不拦只读。
+     * 校验在 [RoomMetaStore.update] 里还有一道（非法 SSID 抛错、整批不写）。
+     */
+    fun applyRoomMeta(patch: RoomMetaPatch, note: String? = null) {
+        if (patch.isEmpty) return
+        viewModelScope.launch {
+            val meta = withContext(Dispatchers.IO) {
+                runCatching {
+                    roomMeta.update(
+                        setSsids = patch.setSsids,
+                        clearSsids = patch.clearSsids,
+                        setGroups = patch.setGroups,
+                        clearGroups = patch.clearGroups
+                    )
+                }.getOrNull()
+            }
+            if (meta == null) {
+                _state.update { it.copy(message = "保存 WiFi / 分组设置失败") }
+                return@launch
+            }
+            val touched = buildSet {
+                addAll(patch.setSsids.keys)
+                addAll(patch.clearSsids)
+                addAll(patch.setGroups.keys)
+                addAll(patch.clearGroups)
+            }.size
+            _state.update {
+                it.copy(
+                    ssidMap = meta.ssids,
+                    groupMap = meta.groups,
+                    message = note ?: "已保存：更新了 $touched 个班的 WiFi 设置"
+                )
+            }
+        }
+    }
+
+    /**
+     * 详情页「手动设置」：保存单个班的 SSID 和楼层 / 路线分组。
+     *
+     * 留空表示清除（清除 SSID 后进班不会自动连、也不会自动测速，只能手动点）。
+     * 和「按当前重记」的区别：那个只能记**当前连着的**，这里可以填表上正确、但现场还没连到的值。
+     */
+    fun saveRoomMeta(room: RoomInfo, ssidRaw: String, groupRaw: String) {
+        val ssid = SsidRules.normalize(ssidRaw)
+        if (ssid.isNotEmpty()) {
+            SsidRules.validate(ssid)?.let { reason ->
+                _state.update { it.copy(message = reason) }
+                return
+            }
+        }
+        RoomGroups.validate(groupRaw)?.let { reason ->
+            _state.update { it.copy(message = reason) }
+            return
+        }
+        val group = RoomGroups.normalize(groupRaw)
+        val current = _state.value
+        val oldSsid = current.ssidMap[room.id].orEmpty()
+        val oldGroup = current.groupOf(room).orEmpty()
+        val patch = RoomMetaPatch(
+            setSsids = if (ssid.isNotEmpty() && ssid != oldSsid) mapOf(room.id to ssid) else emptyMap(),
+            clearSsids = if (ssid.isEmpty() && oldSsid.isNotEmpty()) setOf(room.id) else emptySet(),
+            setGroups = if (group != null && group != oldGroup) mapOf(room.id to group) else emptyMap(),
+            clearGroups = if (group == null && oldGroup.isNotEmpty()) setOf(room.id) else emptySet()
+        )
+        if (patch.isEmpty) {
+            _state.update { it.copy(message = "${room.fullName} 的 WiFi 设置没有变化") }
+            return
+        }
+        applyRoomMeta(patch, note = "已保存 ${room.fullName} 的 WiFi 设置")
     }
 
     fun refreshWifi() {
@@ -1722,13 +1809,29 @@ class InspectionViewModel(
     }
 }
 
+/**
+ * 一次对班级级元数据（SSID / 楼层分组）的批量修改。
+ *
+ * 空映射 / 空集合 = 那一项不动；`set*` 是写入（SSID 为空串也等于清除），`clear*` 是显式清除。
+ * 界面（对应表、按规律生成）自己把草稿和原值比出 diff 再交给 [InspectionViewModel.applyRoomMeta]。
+ */
+data class RoomMetaPatch(
+    val setSsids: Map<String, String> = emptyMap(),
+    val clearSsids: Set<String> = emptySet(),
+    val setGroups: Map<String, String> = emptyMap(),
+    val clearGroups: Set<String> = emptySet()
+) {
+    val isEmpty: Boolean
+        get() = setSsids.isEmpty() && clearSsids.isEmpty() && setGroups.isEmpty() && clearGroups.isEmpty()
+}
+
 /** reload() 一次 IO 读回来的东西，省得拆成多次 withContext。 */
 private data class Loaded(
     val classes: List<RoomInfo>,
     val gradeDefs: List<String>,
     val snapshot: PeriodSnapshot,
     val wifi: WifiState,
-    val ssidMap: Map<String, String>,
+    val meta: RoomMetaStore.Meta,
     val daysWithData: Set<String>,
     val termAnchor: TermAnchor?
 )

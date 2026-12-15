@@ -1,0 +1,554 @@
+package com.fieldops.wifiinspect.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
+import com.fieldops.wifiinspect.data.RoomGroups
+import com.fieldops.wifiinspect.data.RoomInfo
+import com.fieldops.wifiinspect.data.SsidRules
+import com.fieldops.wifiinspect.data.SsidTable
+import com.fieldops.wifiinspect.data.SsidTemplate
+
+/**
+ * 「WiFi 对应表」弹窗（1.15.0）：班级级 SSID / 楼层分组的批量维护入口。
+ *
+ * 为什么要有它：SSID 往往得走到教室连上才拿得到，但学校手里其实有一张「教室 ↔ SSID」
+ * 的对应表。分两页：
+ * - **逐班编辑**：一行一个班，两个框直接改 SSID 和楼层分组；改错、连错、没连到过的都能改
+ * - **粘贴导入**：把表从 Excel 复制出来（班号 SSID [楼层分组]）直接粘贴，先预览匹配结果再应用
+ *
+ * 两个页签都是「改草稿 → 保存/应用」才落盘；点关闭/取消什么都不写。
+ */
+@Composable
+internal fun SsidMapDialog(
+    classes: List<RoomInfo>,
+    ssidMap: Map<String, String>,
+    groupMap: Map<String, String>,
+    onApply: (RoomMetaPatch, String?) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var tab by remember { mutableStateOf(0) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp),
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        title = { Text("WiFi 对应表") },
+        text = {
+            Column {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TabChip("逐班编辑", selected = tab == 0, onClick = { tab = 0 })
+                    TabChip("粘贴导入", selected = tab == 1, onClick = { tab = 1 })
+                }
+                Spacer(Modifier.height(8.dp))
+                if (tab == 0) {
+                    EditTable(classes, ssidMap, groupMap, onApply, onDismiss)
+                } else {
+                    PasteTable(classes, onApply, onDismiss)
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("关闭") }
+        }
+    )
+}
+
+@Composable
+private fun EditTable(
+    classes: List<RoomInfo>,
+    ssidMap: Map<String, String>,
+    groupMap: Map<String, String>,
+    onApply: (RoomMetaPatch, String?) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    val ssidDraft = remember(classes, ssidMap) {
+        mutableStateMapOf<String, String>().apply {
+            classes.forEach { put(it.id, ssidMap[it.id].orEmpty()) }
+        }
+    }
+    val groupDraft = remember(classes, groupMap) {
+        mutableStateMapOf<String, String>().apply {
+            classes.forEach { put(it.id, groupMap[it.id].orEmpty()) }
+        }
+    }
+    var notice by remember { mutableStateOf<String?>(null) }
+
+    Column {
+        Row(
+            Modifier.fillMaxWidth().padding(bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "班级",
+                fontSize = 10.sp,
+                color = scheme.onSurfaceVariant,
+                modifier = Modifier.width(64.dp)
+            )
+            Text(
+                "本班 WiFi（SSID）",
+                fontSize = 10.sp,
+                color = scheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                "楼层 / 分组",
+                fontSize = 10.sp,
+                color = scheme.onSurfaceVariant,
+                modifier = Modifier.weight(0.62f)
+            )
+        }
+        LazyColumn(
+            Modifier.fillMaxWidth().heightIn(max = 280.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            items(items = classes, key = { it.id }) { room ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.width(64.dp)) {
+                        Text(
+                            text = room.labelDisplay,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = room.grade,
+                            fontSize = 9.sp,
+                            color = scheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
+                    InlineField(
+                        value = ssidDraft[room.id].orEmpty(),
+                        onValueChange = {
+                            ssidDraft[room.id] = it
+                            notice = null
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    InlineField(
+                        value = groupDraft[room.id].orEmpty(),
+                        onValueChange = {
+                            groupDraft[room.id] = it
+                            notice = null
+                        },
+                        modifier = Modifier.weight(0.62f)
+                    )
+                }
+            }
+        }
+        notice?.let {
+            Spacer(Modifier.height(6.dp))
+            Text(it, color = scheme.error, style = MaterialTheme.typography.labelSmall)
+        }
+        Spacer(Modifier.height(8.dp))
+        Button(
+            onClick = {
+                val (patch, error) = diffMeta(classes, ssidMap, groupMap, ssidDraft, groupDraft)
+                when {
+                    error != null -> notice = error
+                    patch == null || patch.isEmpty -> notice = "没有改动"
+                    else -> {
+                        onApply(patch, null)
+                        onDismiss()
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxWidth().height(38.dp)
+        ) {
+            Text("保存修改", fontSize = 13.sp)
+        }
+    }
+}
+
+@Composable
+private fun PasteTable(
+    classes: List<RoomInfo>,
+    onApply: (RoomMetaPatch, String?) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    var text by remember { mutableStateOf("") }
+    val plan = remember(text, classes) { SsidTable.plan(text, classes) }
+
+    Column {
+        Text(
+            text = "每行一条：班号  SSID  [楼层/分组]。空格、Tab、逗号、冒号、等号都行，" +
+                "从 Excel 复制两列或三列直接粘贴，多余的列忽略。",
+            style = MaterialTheme.typography.labelSmall,
+            color = scheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(6.dp))
+        OutlinedTextField(
+            value = text,
+            onValueChange = { text = it },
+            modifier = Modifier.fillMaxWidth().heightIn(min = 92.dp, max = 140.dp),
+            placeholder = {
+                Text(
+                    "2601 HYZ-2501\n2602 HYZ-2502 3楼",
+                    style = MaterialTheme.typography.labelSmall
+                )
+            },
+            textStyle = MaterialTheme.typography.bodySmall
+        )
+        Spacer(Modifier.height(6.dp))
+        if (text.isNotBlank()) {
+            Text(
+                text = buildString {
+                    append("匹配 ${plan.entries.size} 个班")
+                    if (plan.unmatched.isNotEmpty()) append(" · 未匹配 ${plan.unmatched.size} 行")
+                    if (plan.invalid.isNotEmpty()) append(" · 无效 ${plan.invalid.size} 行")
+                    if (plan.duplicates.isNotEmpty()) {
+                        append(" · 重复取最后一行：${plan.duplicates.joinToString("、")}")
+                    }
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = if (plan.entries.isEmpty()) scheme.error else scheme.primary
+            )
+            Spacer(Modifier.height(4.dp))
+            LazyColumn(
+                Modifier.fillMaxWidth().heightIn(max = 160.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                items(items = plan.entries, key = { it.room.id }) { entry ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = entry.room.fullName,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.width(78.dp)
+                        )
+                        Text(
+                            text = entry.ssid,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = scheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        entry.group?.let {
+                            Text("· $it", fontSize = 10.sp, color = scheme.onSurfaceVariant, maxLines = 1)
+                        }
+                    }
+                }
+                items(items = plan.invalid, key = { "inv-${it.line}" }) { p ->
+                    Text(
+                        text = "第 ${p.line} 行无效：${p.reason}（${p.text}）",
+                        fontSize = 10.sp,
+                        color = scheme.error,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                items(items = plan.unmatched, key = { "un-${it.line}" }) { p ->
+                    Text(
+                        text = "第 ${p.line} 行没匹配上：${p.reason}",
+                        fontSize = 10.sp,
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Button(
+            enabled = plan.hasWork,
+            onClick = {
+                val setSsids = plan.entries.associate { it.room.id to it.ssid }
+                val setGroups = plan.entries
+                    .mapNotNull { entry -> entry.group?.let { entry.room.id to it } }
+                    .toMap()
+                onApply(RoomMetaPatch(setSsids = setSsids, setGroups = setGroups), null)
+                onDismiss()
+            },
+            modifier = Modifier.fillMaxWidth().height(38.dp)
+        ) {
+            Text("应用 ${plan.entries.size} 个班", fontSize = 13.sp)
+        }
+    }
+}
+
+/**
+ * 「按规律批量设 WiFi」弹窗（1.15.0）。
+ *
+ * 先选一个楼层 / 路线分组（分组在「WiFi 对应表」或详情页里设），再填一个命名规律模板，
+ * 下面实时预览每个班生成什么（已有旧值的标出来、有错的直接写原因），确认后才写入。
+ */
+@Composable
+internal fun SsidRuleDialog(
+    classes: List<RoomInfo>,
+    ssidMap: Map<String, String>,
+    groupMap: Map<String, String>,
+    onApply: (RoomMetaPatch, String?) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    val groups = remember(classes, groupMap) {
+        RoomGroups.names(classes) { groupMap[it.id] }
+    }
+    var selected by remember(groups) { mutableStateOf(groups.firstOrNull().orEmpty()) }
+    var template by remember { mutableStateOf("") }
+    val rooms = remember(classes, groupMap, selected) {
+        if (selected.isEmpty()) {
+            emptyList()
+        } else {
+            classes.filter { RoomGroups.normalize(groupMap[it.id]) == selected }
+        }
+    }
+    val plan = remember(template, rooms, groupMap) {
+        SsidTemplate.plan(template, rooms) { groupMap[it.id] }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp),
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        title = { Text("按楼层规律设 WiFi") },
+        text = {
+            Column {
+                if (groups.isEmpty()) {
+                    Text(
+                        text = "还没有班级设过楼层 / 路线分组。先在「WiFi 对应表」的逐班编辑里" +
+                            "（或班级详情页的「手动设置」里）给班级填上分组，再回来按规律批量生成。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant
+                    )
+                } else {
+                    Text("给哪个分组的班级设", fontSize = 11.sp, color = scheme.onSurfaceVariant)
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        groups.forEach { group ->
+                            TabChip(
+                                label = group,
+                                selected = group == selected,
+                                onClick = { selected = group }
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Text("命名规律", fontSize = 11.sp, color = scheme.onSurfaceVariant)
+                    Spacer(Modifier.height(4.dp))
+                    OutlinedTextField(
+                        value = template,
+                        onValueChange = { template = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        placeholder = {
+                            Text(SsidTemplate.EXAMPLE, style = MaterialTheme.typography.labelSmall)
+                        },
+                        textStyle = MaterialTheme.typography.bodySmall
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "{floor} 分组名 · {code} 班号 · {no} 两位班序号 · {n} 班序号 · " +
+                            "{idx} 组内两位序号 · {i} 组内序号",
+                        fontSize = 10.sp,
+                        lineHeight = 14.sp,
+                        color = scheme.onSurfaceVariant
+                    )
+                    plan.templateError?.let {
+                        Spacer(Modifier.height(4.dp))
+                        Text(it, color = scheme.error, style = MaterialTheme.typography.labelSmall)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = buildString {
+                            append("「$selected」共 ${rooms.size} 个班")
+                            if (plan.hasWork) append("，将写入 ${plan.validRows.size} 个")
+                        },
+                        fontSize = 11.sp,
+                        color = scheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    LazyColumn(
+                        Modifier.fillMaxWidth().heightIn(max = 150.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        items(items = plan.rows, key = { it.room.id }) { row ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = row.room.fullName,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.width(80.dp)
+                                )
+                                Text("→", fontSize = 11.sp, color = scheme.onSurfaceVariant)
+                                Spacer(Modifier.width(4.dp))
+                                if (row.ssid != null) {
+                                    val existed = ssidMap[row.room.id]
+                                    val changed = existed != null && existed != row.ssid
+                                    Text(
+                                        text = if (changed) "${row.ssid}（原 $existed）" else row.ssid,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = if (existed == null) scheme.primary else scheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                } else {
+                                    Text(
+                                        text = row.error.orEmpty(),
+                                        fontSize = 10.sp,
+                                        color = scheme.error,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = plan.hasWork,
+                onClick = {
+                    val patch = RoomMetaPatch(
+                        setSsids = plan.validRows.associate { it.room.id to it.ssid!! }
+                    )
+                    onApply(patch, "已按规律给「$selected」的 ${patch.setSsids.size} 个班写入 WiFi 名")
+                    onDismiss()
+                }
+            ) { Text(if (plan.hasWork) "写入 ${plan.validRows.size} 个" else "写入") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        }
+    )
+}
+
+/** 弹窗里的页签 / 分组选择小胶囊。 */
+@Composable
+private fun TabChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Text(
+        text = label,
+        fontSize = 12.sp,
+        fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+        color = if (selected) scheme.onPrimary else scheme.onSurfaceVariant,
+        maxLines = 1,
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(if (selected) scheme.primary else scheme.surfaceVariant)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 5.dp)
+    )
+}
+
+/** 表格里的小输入框：不用 OutlinedTextField，一行放得下 SSID + 分组两个框。 */
+@Composable
+private fun InlineField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val scheme = MaterialTheme.colorScheme
+    BasicTextField(
+        value = value,
+        onValueChange = onValueChange,
+        singleLine = true,
+        textStyle = MaterialTheme.typography.bodySmall.copy(
+            color = scheme.onSurface,
+            fontSize = 12.sp
+        ),
+        modifier = modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(scheme.surfaceVariant.copy(alpha = 0.55f))
+            .padding(horizontal = 6.dp, vertical = 8.dp)
+    )
+}
+
+/**
+ * 逐班草稿 vs 原值 → 一次批量修改。
+ *
+ * 返回 `(patch, error)`：error 非空说明有 SSID / 分组不合法（找不到哪个班不行）；
+ * 两者都没问题时 patch 可能为空（= 没有改动）。
+ */
+private fun diffMeta(
+    classes: List<RoomInfo>,
+    ssidMap: Map<String, String>,
+    groupMap: Map<String, String>,
+    ssidDraft: Map<String, String>,
+    groupDraft: Map<String, String>
+): Pair<RoomMetaPatch?, String?> {
+    val setSsids = LinkedHashMap<String, String>()
+    val clearSsids = LinkedHashSet<String>()
+    val setGroups = LinkedHashMap<String, String>()
+    val clearGroups = LinkedHashSet<String>()
+    classes.forEach { room ->
+        val ssid = SsidRules.normalize(ssidDraft[room.id].orEmpty())
+        if (ssid.isNotEmpty()) {
+            SsidRules.validate(ssid)?.let { return null to "${room.fullName}：$it" }
+        }
+        val oldSsid = ssidMap[room.id].orEmpty()
+        if (ssid.isEmpty()) {
+            if (oldSsid.isNotEmpty()) clearSsids += room.id
+        } else if (ssid != oldSsid) {
+            setSsids[room.id] = ssid
+        }
+
+        val rawGroup = groupDraft[room.id].orEmpty()
+        RoomGroups.validate(rawGroup)?.let { return null to "${room.fullName}：$it" }
+        val group = RoomGroups.normalize(rawGroup).orEmpty()
+        val oldGroup = groupMap[room.id].orEmpty()
+        if (group.isEmpty()) {
+            if (oldGroup.isNotEmpty()) clearGroups += room.id
+        } else if (group != oldGroup) {
+            setGroups[room.id] = group
+        }
+    }
+    return RoomMetaPatch(setSsids, clearSsids, setGroups, clearGroups) to null
+}
