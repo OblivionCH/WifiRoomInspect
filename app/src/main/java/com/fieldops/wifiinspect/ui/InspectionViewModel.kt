@@ -13,6 +13,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.fieldops.wifiinspect.data.ClassMigration
 import com.fieldops.wifiinspect.data.ClassRepository
+import com.fieldops.wifiinspect.data.AutoInspectPolicy
 import com.fieldops.wifiinspect.data.AutoWifiPolicy
 import com.fieldops.wifiinspect.data.GradeRules
 import com.fieldops.wifiinspect.data.InspectionStore
@@ -133,6 +134,19 @@ data class InspectionUiState(
      * 默认开；关掉之后只能手动点「连接本班 WiFi」。
      */
     val autoConnectWifi: Boolean = true,
+    /**
+     * 进班自动测速并归档（1.14.0）：连上本班 WiFi 后自动开始测速，测完自动把
+     * 网络测试卡截下来归档。默认开；判定见 [AutoInspectPolicy]。
+     */
+    val autoInspect: Boolean = true,
+    /**
+     * 自动测速完成后，请详情页把网络测试卡截图归档的请求（值是班级 id）。
+     *
+     * 为什么要绕回 UI：截图要 view 和卡片的窗口坐标（见 NetTestCard.captureRegion），
+     * ViewModel 碰不到。这里只放"该某某班截一张"的事实，截完由 UI 调
+     * [InspectionViewModel.clearAutoArchive] 清掉，保证只截一次。
+     */
+    val autoArchiveRoomId: String? = null,
     /** 正在发起 WiFi 连接（系统确认框还没落定）。 */
     val wifiConnecting: Boolean = false,
     /** 正在连的目标 SSID，用于按钮上显示「正在连接 X…」。 */
@@ -262,7 +276,7 @@ class InspectionViewModel(
 
     /**
      * 和「测试 App」共用一个 SharedPreferences 文件（`wifi_inspect_prefs`）。
-     * 目前只有「选班自动连 WiFi」这一个开关。
+     * 目前有「选班自动连 WiFi」「进班自动测速并归档」两个开关。
      */
     private val mainPrefs = application.getSharedPreferences("wifi_inspect_prefs", Context.MODE_PRIVATE)
 
@@ -274,12 +288,19 @@ class InspectionViewModel(
      */
     private var lastOpenedRoomId: String? = null
 
+    /**
+     * 这一次进班已经触发过自动测速 / 自动归档的班级 id。
+     * `onRoomOpened` 和连接回调可能先后走到 [maybeAutoInspect]，靠它保证同一个班只动手一次。
+     */
+    private var autoInspectRoomId: String? = null
+
     // 校名一开始就有（来自注册表，不用读磁盘），直接带进初始状态 ——
     // 否则列表页顶部会先闪一下空白标题
     private val _state = MutableStateFlow(
         InspectionUiState(
             school = school.name,
-            autoConnectWifi = mainPrefs.getBoolean(KEY_AUTO_WIFI, true)
+            autoConnectWifi = mainPrefs.getBoolean(KEY_AUTO_WIFI, true),
+            autoInspect = mainPrefs.getBoolean(KEY_AUTO_INSPECT, true)
         )
     )
 
@@ -788,7 +809,7 @@ class InspectionViewModel(
      * 结论仍可手动改 —— 自动测的是"此刻这条链路"，而巡检员可能知道
      * 这个班本来就有已知问题，需要人工覆盖。
      */
-    fun runNetTest(room: RoomInfo) {
+    fun runNetTest(room: RoomInfo, autoArchive: Boolean = false) {
         if (_state.value.netRunning) return
         if (!requireWritable()) return
         val week = _state.value.week
@@ -859,6 +880,11 @@ class InspectionViewModel(
                     map to snap
                 }
                 _liveSpeed.value = 0.0
+                // 自动归档只在测完这一刻仍然开着、而且人还停在这个班时才发起：
+                // 测速要十几秒，中途关开关或切走就不该再替用户覆盖/新增截图
+                val wantArchive = autoArchive &&
+                    _state.value.autoInspect &&
+                    lastOpenedRoomId == room.id
                 _state.update {
                     it.copy(
                         netRunning = false,
@@ -866,6 +892,7 @@ class InspectionViewModel(
                         manifest = snapshot?.manifest ?: it.manifest,
                         dayOfRoom = snapshot?.dayOfRoom ?: it.dayOfRoom,
                         ssidMap = rememberedSsidMap ?: it.ssidMap,
+                        autoArchiveRoomId = if (wantArchive) room.id else it.autoArchiveRoomId,
                         message = if (r.normal) "网络正常" else "网络异常：${r.verdictNote ?: "未知原因"}"
                     )
                 }
@@ -953,31 +980,53 @@ class InspectionViewModel(
         }
     }
 
-    /** 离开班级详情时调一次，下次再进同一个班要能重新自动连。 */
+    /** 进班自动测速并归档的开关持久化在 `wifi_inspect_prefs`，默认开。 */
+    fun setAutoInspect(enabled: Boolean) {
+        mainPrefs.edit().putBoolean(KEY_AUTO_INSPECT, enabled).apply()
+        _state.update {
+            it.copy(
+                autoInspect = enabled,
+                // 关掉时把还没截的自动归档请求一起撤回，别关完了又弹一次归档
+                autoArchiveRoomId = if (enabled) it.autoArchiveRoomId else null,
+                message = if (enabled) {
+                    "已开启：进班连上本班 WiFi 后自动测速并归档"
+                } else {
+                    "已关闭：进班后需手动点「开始测试」"
+                }
+            )
+        }
+    }
+
+    /** 离开班级详情时调一次，下次再进同一个班要能重新自动连 / 自动测。 */
     fun onRoomClosed() {
         lastOpenedRoomId = null
+        autoInspectRoomId = null
+        if (_state.value.autoArchiveRoomId != null) {
+            _state.update { it.copy(autoArchiveRoomId = null) }
+        }
     }
 
     /**
      * 从列表（或详情页的切换弹层）选中一个班进入详情时调。
      *
-     * 该不该连由 [AutoWifiPolicy] 判：开关开着、系统支持、本周视图、记过 SSID、
-     * 并且**当前连的不是它**才发起。进入页面时先重读一次系统 WiFi 状态再判 ——
-     * 状态可能是几分钟前缓存的，用缓存的比会误判成"还没连"或"已经连了"。
+     * 交互顺序是「先连上本班 WiFi，再自动测速并归档」：
+     * 1. 该不该连由 [AutoWifiPolicy] 判：开关开着、系统支持、本周视图、记过 SSID、
+     *    并且**当前连的不是它**才发起。进入页面时先重读一次系统 WiFi 状态再判 ——
+     *    状态可能是几分钟前缓存的，用缓存的比会误判成"还没连"或"已经连了"。
+     * 2. 不用连（已经连着本班 / 关掉自动连 / 没绑 SSID / 只读…）时，仍然看一眼
+     *    [maybeAutoInspect]：已经连着本班网的话，自动测速照样该起。
+     * 3. 需要连时，连上之后由 [connectRoomWifi] 的成功回调接着调 [maybeAutoInspect]。
      *
-     * 失败不在这里刷提示：真正连的时候 [connectRoomWifi] 会把结果写进 [message]。
-     * 缺权限（Android 13+ 的「附近的设备」）时这里直接不试 —— 进班瞬间反复弹
-     * 系统框/报错很烦，卡片上那个「连接本班 WiFi」按钮会走权限申请流程。
+     * 缺权限（Android 13+ 的「附近的设备」）时不自动连也不自动测 —— 进班瞬间反复弹
+     * 系统框/报错很烦，卡片上的「连接本班 WiFi」按钮会走权限申请流程。
      */
     fun onRoomOpened(room: RoomInfo) {
         if (lastOpenedRoomId == room.id) return
         lastOpenedRoomId = room.id
-        val current = _state.value
-        if (!current.autoConnectWifi || current.wifiConnecting) return
-        if (!wifiConnector.isSupported || !current.isCurrentWeek) return
-        val expected = current.ssidOf(room)
-        if (expected.isNullOrBlank()) return
-        if (!WifiStateHelper.hasNearbyWifiPermission(getApplication())) return
+        autoInspectRoomId = null
+        if (_state.value.autoArchiveRoomId != null) {
+            _state.update { it.copy(autoArchiveRoomId = null) }
+        }
 
         viewModelScope.launch {
             val wifi = withContext(Dispatchers.IO) {
@@ -992,10 +1041,64 @@ class InspectionViewModel(
                 supported = wifiConnector.isSupported,
                 currentWeek = now.isCurrentWeek,
                 connecting = now.wifiConnecting,
-                expectedSsid = expected,
+                expectedSsid = now.ssidOf(room),
                 currentSsid = now.wifi.ssid
             )
-            if (decision == AutoWifiPolicy.Decision.CONNECT) connectRoomWifi(room)
+            if (decision == AutoWifiPolicy.Decision.CONNECT &&
+                WifiStateHelper.hasNearbyWifiPermission(getApplication())
+            ) {
+                connectRoomWifi(room)
+            } else {
+                maybeAutoInspect(room)
+            }
+        }
+    }
+
+    /**
+     * 看一眼这个班是否该自动测速 / 自动归档，并按 [AutoInspectPolicy] 的结论动手。
+     *
+     * 只在「人还停在这个班（[lastOpenedRoomId]）+ 连的是本班 WiFi + 开关开着 +
+     * 本周」时才动；同一趟进班只动一次（[autoInspectRoomId] 去重）。
+     * 归档那一步要 view 坐标，这里只挂请求（[InspectionUiState.autoArchiveRoomId]），
+     * 由详情页的 [NetTestCard] 截完再回调清掉。
+     */
+    private fun maybeAutoInspect(room: RoomInfo) {
+        if (lastOpenedRoomId != room.id) return
+        if (autoInspectRoomId == room.id) return
+        val current = _state.value
+        val record = current.manifest.rooms[room.id]
+        val connected = wifiConnector.connectedSsid() ?: current.wifi.ssid
+        val decision = AutoInspectPolicy.decide(
+            enabled = current.autoInspect,
+            currentWeek = current.isCurrentWeek,
+            busy = current.busy,
+            running = current.netRunning,
+            expectedSsid = current.ssidOf(room),
+            connectedSsid = connected,
+            hasNet = record?.net != null,
+            hasShot = record?.shots?.isNotEmpty() == true
+        )
+        when (decision) {
+            AutoInspectPolicy.Decision.TEST_AND_ARCHIVE -> {
+                autoInspectRoomId = room.id
+                runNetTest(room, autoArchive = true)
+            }
+            AutoInspectPolicy.Decision.TEST_ONLY -> {
+                autoInspectRoomId = room.id
+                runNetTest(room, autoArchive = false)
+            }
+            AutoInspectPolicy.Decision.ARCHIVE_ONLY -> {
+                autoInspectRoomId = room.id
+                _state.update { it.copy(autoArchiveRoomId = room.id) }
+            }
+            else -> Unit
+        }
+    }
+
+    /** UI 截完（或截失败）后清掉自动归档请求，避免重复截。 */
+    fun clearAutoArchive(roomId: String) {
+        if (_state.value.autoArchiveRoomId == roomId) {
+            _state.update { it.copy(autoArchiveRoomId = null) }
         }
     }
 
@@ -1036,6 +1139,8 @@ class InspectionViewModel(
                         message = "已连上「$ssid」"
                     )
                 }
+                // 连上了就接着看要不要自动测速（手动点「连接本班 WiFi」连上也走这里）
+                maybeAutoInspect(room)
             }.onFailure { error ->
                 _state.update {
                     it.copy(
@@ -1177,7 +1282,12 @@ class InspectionViewModel(
             }
             result.onSuccess { export ->
                 val mb = export.sizeBytes / 1024.0 / 1024.0
-                val text = "已导出到 ${export.displayPath}（" + String.format(Locale.US, "%.1f", mb) + " MB）"
+                val size = String.format(Locale.US, "%.1f", mb)
+                val text = if (export.replaced) {
+                    "已覆盖本周的导出包 ${export.displayPath}（$size MB）"
+                } else {
+                    "已导出到 ${export.displayPath}（$size MB）"
+                }
                 // 带上 exported，UI 收到就直接拉起微信发送
                 _state.update { it.copy(busy = false, message = text, exported = export) }
             }.onFailure { error ->
@@ -1592,6 +1702,7 @@ class InspectionViewModel(
     companion object {
         /** 开关在 `wifi_inspect_prefs` 里的键。 */
         private const val KEY_AUTO_WIFI = "auto_connect_wifi"
+        private const val KEY_AUTO_INSPECT = "auto_inspect"
 
         /**
          * 带学校参数的工厂。给 `viewModel(factory = InspectionViewModel.factory(school))` 用。

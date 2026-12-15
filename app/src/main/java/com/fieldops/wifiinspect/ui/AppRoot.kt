@@ -318,6 +318,10 @@ private fun SchoolApp(
             onRefreshWifi = vm::refreshWifi,
             autoConnectWifi = state.autoConnectWifi,
             onSetAutoConnectWifi = vm::setAutoConnectWifi,
+            autoInspect = state.autoInspect,
+            onSetAutoInspect = vm::setAutoInspect,
+            autoArchiveRequest = state.autoArchiveRoomId == selectedRoom.id,
+            onAutoArchiveHandled = { vm.clearAutoArchive(selectedRoom.id) },
             onToggleNoSignal = { vm.toggleNoSignal(selectedRoom) },
             imageFileOf = { fileName -> vm.imageFile(selectedRoom, fileName) }
         )

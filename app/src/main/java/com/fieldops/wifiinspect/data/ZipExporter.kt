@@ -1,5 +1,7 @@
 package com.fieldops.wifiinspect.data
 
+import android.content.ContentResolver
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
@@ -7,7 +9,6 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.annotation.RequiresApi
-import com.fieldops.wifiinspect.util.WeekUtil
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -36,11 +37,17 @@ import java.util.zip.ZipOutputStream
  */
 object ZipExporter {
 
-    /** 导出结果，[displayPath] 用于提示用户去哪儿找文件。 */
+    /**
+     * 导出结果，[displayPath] 用于提示用户去哪儿找文件。
+     *
+     * [replaced] = 同一周已经导过，这次覆盖了旧文件（1.14.0 起文件名按周固定，
+     * 下载目录里一周只留一份，不会越导越多）。
+     */
     data class Result(
         val displayPath: String,
         val uri: Uri?,
-        val sizeBytes: Long
+        val sizeBytes: Long,
+        val replaced: Boolean = false
     )
 
     /**
@@ -96,23 +103,11 @@ object ZipExporter {
             throw IOException("这一周还没有可导出的数据，先测一个班并归档截图")
         }
 
-        // 文件名就用导出当天的日期，和截图命名保持同一套习惯（2026-12-01.png），
-        // 下载目录里天然按时间排好，发到微信里也一眼看出是哪天导的。
-        // 导历史周时改成那一周的日期区间 —— 否则周四补导上周的数据，
-        // 文件名写着周四，收到的人会以为是周四那一轮的。
-        // 设过教学周再往前加「第15周_」：学校拿到 zip 第一眼看的是"第几周"，
-        // 日期只是附带的（9 月开学到 12 月，光看日期要自己算）
-        val range = if (snapshot.weekKey == WeekUtil.currentWeekKey()) {
-            WeekUtil.currentDateKey()
-        } else {
-            val days = WeekUtil.daysOfWeek(snapshot.weekKey)
-            "${days.first()}至${days.last()}"
-        }
-        val weekPrefix = termWeekNo?.let { "第${it}周_" } ?: ""
-        // 中文校名原样留在文件名里（是给人看的），只挡掉斜杠这类非法字符 ——
-        // 规则在 FileNames 里，和状态图共用一份
-        val schoolPrefix = FileNames.part(schoolName)?.let { "${it}_" } ?: ""
-        val fileName = schoolPrefix + weekPrefix + "$range.zip"
+        // 文件名按教学周固定（`校名_第15周_2026-12-14至2026-12-20.zip`）：
+        // 同一周不管哪天导都落到同一个名字，重复导出直接覆盖那一份 —— 以前「本周」
+        // 用当天日期，周一导一份、周三补导又一份，下载目录里越堆越多，发群里还容易
+        // 拿错。规则在 FileNames.exportZipName（有单测钉住"同一周同名"）
+        val fileName = FileNames.exportZipName(schoolName, termWeekNo, snapshot.weekKey)
         val tmp = File(context.cacheDir, "export_$fileName")
         // 清单也过滤：否则已经删掉的班级还挂在 manifest.json 的 rooms 里
         val filtered = WeekManifest(
@@ -162,50 +157,110 @@ object ZipExporter {
         }
     }
 
-    /** Android 10+：通过 MediaStore 落到 Download/WiFiInspect/，全程免权限。 */
+    /**
+     * Android 10+：通过 MediaStore 落到 Download/WiFiInspect/，全程免权限。
+     *
+     * 同名文件已存在时**覆盖它**而不是新建：MediaStore 的 `insert` 遇到同名
+     * 会自动改名叫 `xxx (1).zip`，那样一周导几次就多几份。这里先按名字找到
+     * 旧记录（核对一下目录），找到就复用它的 uri 用 `"wt"` 截断写；新插入的
+     * 才走 `IS_PENDING` 的可见性切换。
+     */
     @RequiresApi(Build.VERSION_CODES.Q)
     private fun writeViaMediaStore(context: Context, src: File, fileName: String): Result {
         val resolver = context.contentResolver
         val relativePath = Environment.DIRECTORY_DOWNLOADS + "/" + SUB_DIR
-        val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-            put(MediaStore.MediaColumns.MIME_TYPE, "application/zip")
-            put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
-            put(MediaStore.MediaColumns.IS_PENDING, 1)
-        }
         val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        val uri = resolver.insert(collection, values)
-            ?: throw IOException("无法在下载目录创建文件，请检查存储空间")
+
+        val existing = findExisting(resolver, collection, relativePath, fileName)
+        val reused = existing.firstOrNull()
+        // 旧版本或手动操作留下的同名副本顺手清掉，这个目录里只留一份
+        existing.drop(1).forEach { runCatching { resolver.delete(it, null, null) } }
+
+        val uri = reused ?: run {
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                put(MediaStore.MediaColumns.MIME_TYPE, "application/zip")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            resolver.insert(collection, values)
+                ?: throw IOException("无法在下载目录创建文件，请检查存储空间")
+        }
 
         try {
-            val output = resolver.openOutputStream(uri) ?: throw IOException("无法写入下载目录")
+            // 覆盖旧文件必须截断写：默认 "w" 不清空原文件，新包比旧包小时尾部会留着旧字节
+            val output = resolver.openOutputStream(uri, "wt") ?: throw IOException("无法写入下载目录")
             output.use { out -> src.inputStream().use { it.copyTo(out) } }
         } catch (e: Exception) {
-            runCatching { resolver.delete(uri, null, null) }
+            // 新插入的文件写坏了要删掉，别留个半截；被复用的旧文件不动它
+            if (reused == null) runCatching { resolver.delete(uri, null, null) }
             throw IOException("写入下载目录失败：${e.message}", e)
         }
 
-        values.clear()
-        values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-        resolver.update(uri, values, null, null)
+        if (reused == null) {
+            val values = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+            resolver.update(uri, values, null, null)
+        }
 
         return Result(
             displayPath = "Download/$SUB_DIR/$fileName",
             uri = uri,
-            sizeBytes = src.length()
+            sizeBytes = src.length(),
+            replaced = reused != null
         )
     }
 
-    /** Android 9 及以下：直接写公共下载目录。 */
+    /**
+     * 在下载目录里找同名旧文件。
+     *
+     * 只按 DISPLAY_NAME 查（RELATIVE_PATH 末尾斜杠各家实现不完全一致，直接
+     * EQUALS 可能查不到），拿到结果再核对一次目录，免得覆盖掉别的目录里同名的文件。
+     */
+    private fun findExisting(
+        resolver: ContentResolver,
+        collection: Uri,
+        relativePath: String,
+        fileName: String
+    ): List<Uri> {
+        val found = ArrayList<Uri>()
+        runCatching {
+            val projection = arrayOf(
+                MediaStore.MediaColumns._ID,
+                MediaStore.MediaColumns.RELATIVE_PATH
+            )
+            resolver.query(
+                collection,
+                projection,
+                "${MediaStore.MediaColumns.DISPLAY_NAME} = ?",
+                arrayOf(fileName),
+                null
+            )?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val path = cursor.getString(1)?.trimEnd('/') ?: continue
+                    if (!path.equals(relativePath, ignoreCase = true)) continue
+                    found += ContentUris.withAppendedId(collection, cursor.getLong(0))
+                }
+            }
+        }
+        return found
+    }
+
+    /** Android 9 及以下：直接写公共下载目录（同名直接覆盖）。 */
     private fun writeToLegacyDownloads(src: File, fileName: String): Result {
         val downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
         val dir = File(downloads, SUB_DIR)
         if (!dir.exists() && !dir.mkdirs()) throw IOException("无法创建下载目录：${dir.absolutePath}")
         val target = File(dir, fileName)
+        val replaced = target.isFile
         src.inputStream().use { input ->
             FileOutputStream(target).use { output -> input.copyTo(output) }
         }
-        return Result(displayPath = target.absolutePath, uri = null, sizeBytes = target.length())
+        return Result(
+            displayPath = target.absolutePath,
+            uri = null,
+            sizeBytes = target.length(),
+            replaced = replaced
+        )
     }
 
     private const val SUB_DIR = "WiFiInspect"

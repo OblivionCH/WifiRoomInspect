@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items as listItems
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -38,7 +39,9 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -66,7 +69,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -77,6 +82,7 @@ import com.fieldops.wifiinspect.data.ClassMigration
 import com.fieldops.wifiinspect.data.GradeRules
 import com.fieldops.wifiinspect.data.RoomInfo
 import com.fieldops.wifiinspect.data.RoomRecord
+import com.fieldops.wifiinspect.data.WeeklySummary
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -122,6 +128,8 @@ fun RoomListScreen(
     var deleteTarget by remember { mutableStateOf<RoomInfo?>(null) }
     var manageMode by rememberSaveable { mutableStateOf(false) }
     var gradeMgrOpen by remember { mutableStateOf(false) }
+    // 本周巡检小结的文本；非空时弹窗显示并提供一键复制（1.14.0）
+    var summaryText by remember { mutableStateOf<String?>(null) }
 
     // 「全部完成」只在**刚刚变成**全完成的那一刻提示一次。
     //
@@ -180,6 +188,17 @@ fun RoomListScreen(
                 onToggleManage = { manageMode = !manageMode },
                 onExport = handleExport,
                 onPostStatus = onPostStatus,
+                onSummary = {
+                    summaryText = WeeklySummary.build(
+                        schoolName = state.school,
+                        termWeekNo = state.termWeekNo,
+                        weekStart = state.weekStart,
+                        weekEnd = state.weekEnd,
+                        classes = state.classes,
+                        manifest = state.manifest,
+                        ssidMap = state.ssidMap
+                    )
+                },
                 onOpenCalendar = onOpenCalendar,
                 onBackToCurrentWeek = onBackToCurrentWeek,
                 onOpenSchoolPicker = onOpenSchoolPicker,
@@ -305,6 +324,10 @@ fun RoomListScreen(
             onDismiss = { gradeMgrOpen = false }
         )
     }
+
+    summaryText?.let { text ->
+        WeeklySummaryDialog(text = text, onDismiss = { summaryText = null })
+    }
 }
 
 @Composable
@@ -314,6 +337,7 @@ private fun ListHeader(
     onToggleManage: () -> Unit,
     onExport: () -> Unit,
     onPostStatus: () -> Unit,
+    onSummary: () -> Unit,
     onOpenCalendar: () -> Unit,
     onBackToCurrentWeek: () -> Unit,
     onOpenSchoolPicker: () -> Unit,
@@ -379,6 +403,12 @@ private fun ListHeader(
                     }
                 }
                 Spacer(Modifier.height(4.dp))
+                // 日期胶囊 + 右侧的「小结」并排。小结放第二行是为了不挤校名的宽度 ——
+                // 第一行已经有 管理 / 导出 / 状态图 三个按钮
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                 // 日期本身是入口。做成带底色的胶囊而不是一行灰字：灰字没人会想到能点，
                 // 而周次切换是这个页面唯一的"翻看历史"入口
                 Row(
@@ -423,6 +453,16 @@ private fun ListHeader(
                         fontSize = 9.sp,
                         lineHeight = 9.sp
                     )
+                }
+                Spacer(Modifier.weight(1f))
+                // 巡检小结：一段可直接复制到工作群的文字，带"哪个班、什么问题、哪几个没做完"
+                TextButton(
+                    onClick = onSummary,
+                    enabled = !state.busy,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Text("小结", color = scheme.onPrimary, fontSize = 12.sp)
+                }
                 }
             }
             TextButton(
@@ -1308,3 +1348,47 @@ private fun AddClassDialog(
 
 /** 班名末尾的连续数字：「高一17班」→ 17。建议默认班号时用来找最小的空缺。 */
 private val TRAILING_DIGITS = Regex("(\\d+)$")
+
+// ------------------------------------------------------------------ 本周巡检小结
+
+/**
+ * 巡检小结弹窗（1.14.0）：把 [WeeklySummary] 生成的文字选中可拷、点「复制」一键进剪贴板。
+ *
+ * 文字本身不在这里拼 —— 规则在 data 层纯函数里，有自己的单测；这里只负责展示和复制。
+ */
+@Composable
+private fun WeeklySummaryDialog(text: String, onDismiss: () -> Unit) {
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("巡检小结") },
+        text = {
+            Column(
+                Modifier
+                    .heightIn(max = 360.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                SelectionContainer {
+                    Text(
+                        text = text,
+                        style = MaterialTheme.typography.bodySmall,
+                        lineHeight = 20.sp
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    clipboard.setText(AnnotatedString(text))
+                    Toast.makeText(context, "已复制，可直接粘到群里", Toast.LENGTH_SHORT).show()
+                    onDismiss()
+                }
+            ) { Text("复制") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("关闭") }
+        }
+    )
+}

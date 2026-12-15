@@ -128,6 +128,12 @@ fun RoomDetailScreen(
     /** 选班自动连 WiFi 的开关 + 改写入口（存在 SharedPreferences，默认开）。 */
     autoConnectWifi: Boolean,
     onSetAutoConnectWifi: (Boolean) -> Unit,
+    /** 进班自动测速并归档的开关 + 改写入口（1.14.0）。 */
+    autoInspect: Boolean,
+    onSetAutoInspect: (Boolean) -> Unit,
+    /** ViewModel 请求把当前这张网络测试卡自动截下来归档（1.14.0）。 */
+    autoArchiveRequest: Boolean,
+    onAutoArchiveHandled: () -> Unit,
     onToggleNoSignal: () -> Unit,
     imageFileOf: (String) -> File
 ) {
@@ -294,6 +300,8 @@ fun RoomDetailScreen(
                     wifiConnectingSsid = state.wifiConnectingSsid,
                     autoConnectWifi = autoConnectWifi,
                     onAutoConnectChange = onSetAutoConnectWifi,
+                    autoInspect = autoInspect,
+                    onAutoInspectChange = onSetAutoInspect,
                     onConnectWifi = requestConnect,
                     onOpenSystemWifi = openSystemWifiList,
                     onOpenTestApp = openTestApp,
@@ -332,6 +340,8 @@ fun RoomDetailScreen(
                             Toast.LENGTH_LONG
                         ).show()
                     },
+                    autoArchive = autoArchiveRequest,
+                    onAutoArchiveHandled = onAutoArchiveHandled,
                     // 截图前先把卡片滚到顶部，再等两帧让 onGloballyPositioned
                     // 回填新的坐标 —— 否则卡片只露一半时会截到错的内容
                     beforeCapture = {
@@ -503,6 +513,8 @@ private fun NetworkCard(
     wifiConnectingSsid: String?,
     autoConnectWifi: Boolean,
     onAutoConnectChange: (Boolean) -> Unit,
+    autoInspect: Boolean,
+    onAutoInspectChange: (Boolean) -> Unit,
     onConnectWifi: () -> Unit,
     onOpenSystemWifi: () -> Unit,
     onOpenTestApp: () -> Unit,
@@ -804,6 +816,32 @@ private fun NetworkCard(
             Switch(
                 checked = autoConnectWifi,
                 onCheckedChange = onAutoConnectChange
+            )
+        }
+
+        // 自动测速并归档：进班连上本班 WiFi 之后替用户把「开始测试 + 截图归档」
+        // 这两下也点掉。测速要等十来秒、归档会写一张图，所以单独一个开关
+        Spacer(Modifier.height(4.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = "自动测速并归档",
+                    fontSize = 12.sp,
+                    color = scheme.onSurface
+                )
+                Text(
+                    text = if (autoInspect) {
+                        "连上本班 WiFi 后自动测速，测完自动截图归档"
+                    } else {
+                        "已关闭 —— 进班级后手动点「开始测试」和「截图归档」"
+                    },
+                    fontSize = 11.sp,
+                    color = scheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = autoInspect,
+                onCheckedChange = onAutoInspectChange
             )
         }
     }

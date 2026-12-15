@@ -31,10 +31,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,6 +64,7 @@ import com.fieldops.wifiinspect.data.RoomVerdict
 import com.fieldops.wifiinspect.data.RoomVerdicts
 import com.fieldops.wifiinspect.data.TermAnchor
 import com.fieldops.wifiinspect.data.TermWeek
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -114,6 +117,9 @@ fun NetTestCard(
     onCapture: (Bitmap) -> Unit,
     onCaptureFailed: () -> Unit,
     beforeCapture: suspend () -> Unit,
+    /** 1.14.0：自动测速完成后由 ViewModel 挂上的「请截一张并归档」请求。 */
+    autoArchive: Boolean,
+    onAutoArchiveHandled: () -> Unit,
     // modifier 必须是第一个带默认值的参数，否则 Compose 的 lint 会警告
     // （调用点全都用命名参数，挪位置不影响可读性）
     modifier: Modifier = Modifier,
@@ -142,6 +148,21 @@ fun NetTestCard(
             // 底部多留 8dp，否则结论那行会紧贴图片下边缘
             Rect(card.left, card.top, card.right, minOf(data.bottom + bottomPadPx, card.bottom))
         }
+    }
+
+    // 自动归档时滚动 / 布局变化会让 captureRect 更新，协程里要读最新的那份
+    val latestCaptureRect by rememberUpdatedState(captureRect)
+
+    // 自动归档（1.14.0）：进班自动测速完成后，ViewModel 把请求挂过来，这里走和
+    // 手动点「截图归档」完全相同的截法，截完（或失败）立刻清掉请求，保证只截一次
+    LaunchedEffect(autoArchive, net != null, running, readOnly) {
+        if (!autoArchive || net == null || running || readOnly) return@LaunchedEffect
+        // 表盘收起动画 220ms + 布局稳定，等一会儿再量坐标，否则可能截到半截表盘
+        delay(350)
+        beforeCapture()
+        val bitmap = captureRegion(view, latestCaptureRect)
+        onAutoArchiveHandled()
+        if (bitmap != null) onCapture(bitmap) else onCaptureFailed()
     }
 
     val shownDown = if (running) liveSpeed else (net?.downMbps ?: 0.0)

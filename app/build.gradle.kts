@@ -15,10 +15,11 @@ android {
         applicationId = "com.fieldops.wifiinspect"
         minSdk = 26          // Android 8.0+，覆盖绝大多数在用设备
         targetSdk = 35
-        // 37 = 1.13.0：年级统一按入学年推演（去掉 1.12.0 的人工年级/编码年级二分）+
-        //      选班自动连 WiFi。36 是 1.12.0 年级管理；35 是 1.11.3 删「本周结论」卡
-        versionCode = 37
-        versionName = "1.13.0"
+        // 38 = 1.14.0：进班自动测速并归档 + 本周巡检小结可复制 + 同一周导出覆盖同一份文件。
+        //      37 是 1.13.0 年级统一按入学年推演 + 选班自动连 WiFi；36 是 1.12.0 年级管理；
+        //      35 是 1.11.3 删「本周结论」卡
+        versionCode = 38
+        versionName = "1.14.0"
     }
 
     buildTypes {
