@@ -209,6 +209,13 @@ private fun SchoolApp(
 
     val selectedRoom: RoomInfo? = state.classes.firstOrNull { it.id == selectedRoomId }
 
+    // 选中班级就自动切到它绑定的 WiFi（可在详情页「网络连接」卡片里关掉）。
+    // 放在 LaunchedEffect 而不是点击回调里：点格子、详情页弹层切班、旋转屏幕恢复
+    // 走的是同一条路；同一个班靠 ViewModel 里记的 lastOpenedRoomId 去重
+    LaunchedEffect(selectedRoomId) {
+        if (selectedRoom == null) vm.onRoomClosed() else vm.onRoomOpened(selectedRoom)
+    }
+
     if (selectedRoom == null) {
         var showCalendar by rememberSaveable { mutableStateOf(false) }
         var showFeishu by rememberSaveable { mutableStateOf(false) }
@@ -309,6 +316,8 @@ private fun SchoolApp(
             onRunNetTest = { vm.runNetTest(selectedRoom) },
             onCancelNetTest = vm::cancelNetTest,
             onRefreshWifi = vm::refreshWifi,
+            autoConnectWifi = state.autoConnectWifi,
+            onSetAutoConnectWifi = vm::setAutoConnectWifi,
             onToggleNoSignal = { vm.toggleNoSignal(selectedRoom) },
             imageFileOf = { fileName -> vm.imageFile(selectedRoom, fileName) }
         )

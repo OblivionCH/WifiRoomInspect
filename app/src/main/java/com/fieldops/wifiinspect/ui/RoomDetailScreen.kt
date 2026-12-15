@@ -42,6 +42,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -124,6 +125,9 @@ fun RoomDetailScreen(
     onRunNetTest: () -> Unit,
     onCancelNetTest: () -> Unit,
     onRefreshWifi: () -> Unit,
+    /** 选班自动连 WiFi 的开关 + 改写入口（存在 SharedPreferences，默认开）。 */
+    autoConnectWifi: Boolean,
+    onSetAutoConnectWifi: (Boolean) -> Unit,
     onToggleNoSignal: () -> Unit,
     imageFileOf: (String) -> File
 ) {
@@ -288,6 +292,8 @@ fun RoomDetailScreen(
                     expectedSsid = state.ssidOf(room),
                     wifiConnecting = state.wifiConnecting,
                     wifiConnectingSsid = state.wifiConnectingSsid,
+                    autoConnectWifi = autoConnectWifi,
+                    onAutoConnectChange = onSetAutoConnectWifi,
                     onConnectWifi = requestConnect,
                     onOpenSystemWifi = openSystemWifiList,
                     onOpenTestApp = openTestApp,
@@ -495,6 +501,8 @@ private fun NetworkCard(
     expectedSsid: String?,
     wifiConnecting: Boolean,
     wifiConnectingSsid: String?,
+    autoConnectWifi: Boolean,
+    onAutoConnectChange: (Boolean) -> Unit,
     onConnectWifi: () -> Unit,
     onOpenSystemWifi: () -> Unit,
     onOpenTestApp: () -> Unit,
@@ -771,6 +779,32 @@ private fun NetworkCard(
                 }
                 LinkAction(text = "更换", onClick = onChangeApp)
             }
+        }
+
+        // 选班自动连：从列表点进一个班就自动切到它绑的 WiFi。系统每次都会弹确认框，
+        // 有些人只想看数据不想被弹 —— 留个关掉的口子，关掉后仍可手动点上面的按钮
+        Spacer(Modifier.height(4.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = "选班自动连 WiFi",
+                    fontSize = 12.sp,
+                    color = scheme.onSurface
+                )
+                Text(
+                    text = if (autoConnectWifi) {
+                        "从列表点进班级时，自动切到它绑的 WiFi"
+                    } else {
+                        "已关闭 —— 进班级后用上面的「连接本班 WiFi」手动连"
+                    },
+                    fontSize = 11.sp,
+                    color = scheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = autoConnectWifi,
+                onCheckedChange = onAutoConnectChange
+            )
         }
     }
 }

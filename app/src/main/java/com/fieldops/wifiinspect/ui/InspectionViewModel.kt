@@ -13,7 +13,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.fieldops.wifiinspect.data.ClassMigration
 import com.fieldops.wifiinspect.data.ClassRepository
-import com.fieldops.wifiinspect.data.GradeDef
+import com.fieldops.wifiinspect.data.AutoWifiPolicy
 import com.fieldops.wifiinspect.data.GradeRules
 import com.fieldops.wifiinspect.data.InspectionStore
 import com.fieldops.wifiinspect.data.FeishuClient
@@ -96,7 +96,7 @@ data class InspectionUiState(
      * 分组标题按它画，而不是按 [classes] 里出现过的年级反推：把某个年级的班
      * 删光之后它得留在原地（带「＋ 添加」），否则就再也加不回这个年级了。
      */
-    val gradeDefs: List<GradeDef> = emptyList(),
+    val gradeDefs: List<String> = emptyList(),
     /** 校名。来自 `schools.json`（[SchoolStore]），会出现在归档截图的标题行和导出文件名里。 */
     val school: String = "",
     val manifest: WeekManifest = WeekManifest.empty(""),
@@ -127,6 +127,12 @@ data class InspectionUiState(
      * 可能还是上一个网络的名字。这个值来自连接回调，是"我确实连上了谁"的权威答案。
      */
     val linkedSsid: String? = null,
+    /**
+     * 选班自动连：从列表点进一个班时，如果它绑过 SSID 且当前连的不是它，
+     * 直接发起连接（系统还会弹一次确认框，那是 Android 的硬约束）。
+     * 默认开；关掉之后只能手动点「连接本班 WiFi」。
+     */
+    val autoConnectWifi: Boolean = true,
     /** 正在发起 WiFi 连接（系统确认框还没落定）。 */
     val wifiConnecting: Boolean = false,
     /** 正在连的目标 SSID，用于按钮上显示「正在连接 X…」。 */
@@ -254,9 +260,28 @@ class InspectionViewModel(
         source = { weekNo -> feishuInputOf(weekNo) }
     )
 
+    /**
+     * 和「测试 App」共用一个 SharedPreferences 文件（`wifi_inspect_prefs`）。
+     * 目前只有「选班自动连 WiFi」这一个开关。
+     */
+    private val mainPrefs = application.getSharedPreferences("wifi_inspect_prefs", Context.MODE_PRIVATE)
+
+    /**
+     * 已经为哪个班触发过自动连。
+     *
+     * `onRoomOpened` 在 Activity 旋转屏幕、Compose 重建时会再被调一次（同一个班），
+     * 靠它去重 —— 不然转一次屏就再弹一次系统确认框。离开详情（[onRoomClosed]）清掉。
+     */
+    private var lastOpenedRoomId: String? = null
+
     // 校名一开始就有（来自注册表，不用读磁盘），直接带进初始状态 ——
     // 否则列表页顶部会先闪一下空白标题
-    private val _state = MutableStateFlow(InspectionUiState(school = school.name))
+    private val _state = MutableStateFlow(
+        InspectionUiState(
+            school = school.name,
+            autoConnectWifi = mainPrefs.getBoolean(KEY_AUTO_WIFI, true)
+        )
+    )
 
     val state: StateFlow<InspectionUiState> = _state.asStateFlow()
 
@@ -543,8 +568,8 @@ class InspectionViewModel(
     }
 
     /**
-     * 新增一个人工年级。新年级不随学年自动升年级（自动升只对建校时那几个
-     * 编码班号的年级有效），里面的班号按「1班」「2班」存。
+     * 在最后新增一个年级。和建校模板铺的年级一样按入学年自动升年级，
+     * 里面的班用编码班号（排在最后就对应多出来的那一年）。
      */
     fun addGrade(name: String) {
         viewModelScope.launch {
@@ -909,6 +934,69 @@ class InspectionViewModel(
     private fun mergeWifi(base: WifiState): WifiState {
         val linked = wifiConnector.connectedSsid() ?: return base
         return base.copy(connected = true, ssid = linked)
+    }
+
+    // ---------------------------------------------------------------- 选班自动连 WiFi
+
+    /** 开关持久化在 `wifi_inspect_prefs`，默认开。 */
+    fun setAutoConnectWifi(enabled: Boolean) {
+        mainPrefs.edit().putBoolean(KEY_AUTO_WIFI, enabled).apply()
+        _state.update {
+            it.copy(
+                autoConnectWifi = enabled,
+                message = if (enabled) {
+                    "已开启：进班级时自动连本班 WiFi"
+                } else {
+                    "已关闭：进班级时不再自动连 WiFi，可在卡片里手动连"
+                }
+            )
+        }
+    }
+
+    /** 离开班级详情时调一次，下次再进同一个班要能重新自动连。 */
+    fun onRoomClosed() {
+        lastOpenedRoomId = null
+    }
+
+    /**
+     * 从列表（或详情页的切换弹层）选中一个班进入详情时调。
+     *
+     * 该不该连由 [AutoWifiPolicy] 判：开关开着、系统支持、本周视图、记过 SSID、
+     * 并且**当前连的不是它**才发起。进入页面时先重读一次系统 WiFi 状态再判 ——
+     * 状态可能是几分钟前缓存的，用缓存的比会误判成"还没连"或"已经连了"。
+     *
+     * 失败不在这里刷提示：真正连的时候 [connectRoomWifi] 会把结果写进 [message]。
+     * 缺权限（Android 13+ 的「附近的设备」）时这里直接不试 —— 进班瞬间反复弹
+     * 系统框/报错很烦，卡片上那个「连接本班 WiFi」按钮会走权限申请流程。
+     */
+    fun onRoomOpened(room: RoomInfo) {
+        if (lastOpenedRoomId == room.id) return
+        lastOpenedRoomId = room.id
+        val current = _state.value
+        if (!current.autoConnectWifi || current.wifiConnecting) return
+        if (!wifiConnector.isSupported || !current.isCurrentWeek) return
+        val expected = current.ssidOf(room)
+        if (expected.isNullOrBlank()) return
+        if (!WifiStateHelper.hasNearbyWifiPermission(getApplication())) return
+
+        viewModelScope.launch {
+            val wifi = withContext(Dispatchers.IO) {
+                runCatching { WifiStateHelper.read(getApplication()) }.getOrDefault(WifiState())
+            }
+            _state.update {
+                it.copy(wifi = mergeWifi(wifi), linkedSsid = wifiConnector.connectedSsid())
+            }
+            val now = _state.value
+            val decision = AutoWifiPolicy.decide(
+                enabled = now.autoConnectWifi,
+                supported = wifiConnector.isSupported,
+                currentWeek = now.isCurrentWeek,
+                connecting = now.wifiConnecting,
+                expectedSsid = expected,
+                currentSsid = now.wifi.ssid
+            )
+            if (decision == AutoWifiPolicy.Decision.CONNECT) connectRoomWifi(room)
+        }
     }
 
     // ---------------------------------------------------------------- WiFi 切换
@@ -1502,6 +1590,9 @@ class InspectionViewModel(
     }
 
     companion object {
+        /** 开关在 `wifi_inspect_prefs` 里的键。 */
+        private const val KEY_AUTO_WIFI = "auto_connect_wifi"
+
         /**
          * 带学校参数的工厂。给 `viewModel(factory = InspectionViewModel.factory(school))` 用。
          *
@@ -1523,7 +1614,7 @@ class InspectionViewModel(
 /** reload() 一次 IO 读回来的东西，省得拆成多次 withContext。 */
 private data class Loaded(
     val classes: List<RoomInfo>,
-    val gradeDefs: List<GradeDef>,
+    val gradeDefs: List<String>,
     val snapshot: PeriodSnapshot,
     val wifi: WifiState,
     val ssidMap: Map<String, String>,

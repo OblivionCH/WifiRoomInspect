@@ -155,10 +155,17 @@ class ClassRepositoryTest {
     @Test
     fun `不同年级同名班号不算重复`() {
         // 老清单里「1班」在高一高二各有一个，全局判重会把正常加班挡掉
-        file.writeText(legacy(grade = "高一", label = "1班", id = "G1-01"), Charsets.UTF_8)
+        file.writeText(
+            """
+            { "version": 2, "template": "senior", "nextSeq": 2,
+              "classes": [ { "seq": 1, "code": "1班", "id": "G1-01", "grade": "高一" } ] }
+            """.trimIndent(),
+            Charsets.UTF_8
+        )
         val repo = ClassRepository(file)
-        repo.addClass("高二", "1班", LocalDate.of(2026, 12, 14))
-        assertEquals(2, repo.load(LocalDate.of(2026, 12, 14)).size)
+        val today = LocalDate.of(2026, 12, 14)
+        repo.addClass("高二", "1班", today)
+        assertEquals(2, repo.load(today).size)
     }
 
     @Test
@@ -220,7 +227,7 @@ class ClassRepositoryTest {
         assertEquals("{ 这不是 json", file.readText(Charsets.UTF_8))
     }
 
-    // ---------------------------------------------------------------- 年级管理（1.12.0）
+    // ---------------------------------------------------------------- 年级管理（1.12.0 / 1.13.0）
 
     @Test
     fun `改年级名之后编码班照样按入学年推演`() {
@@ -250,13 +257,7 @@ class ClassRepositoryTest {
 
     @Test
     fun `改名只改显示名_id和班号一个都不动`() {
-        file.writeText(
-            """
-            { "version": 2, "template": "senior", "nextSeq": 3,
-              "classes": [ { "seq": 1, "code": "2601", "id": "C-01", "grade": null } ] }
-            """.trimIndent(),
-            Charsets.UTF_8
-        )
+        writeCodedSenior()
         val repo = ClassRepository(file)
         val today = LocalDate.of(2026, 12, 14)
         val room = repo.renameGrade("高一", " 高一（本部） ", today).single()
@@ -268,64 +269,94 @@ class ClassRepositoryTest {
     }
 
     @Test
-    fun `改名会让人工年级里的班跟着走`() {
-        writeCodedSenior()
+    fun `改名会带着人工指定的年级一起走`() {
+        // 迁移前的老班（班号「1班」，年级钉在 grade 提示上）：改名时跟着改成新名
+        file.writeText(
+            """
+            { "version": 2, "template": "senior", "nextSeq": 2,
+              "classes": [ { "seq": 1, "code": "1班", "id": "G1-01", "grade": "高一" } ] }
+            """.trimIndent(),
+            Charsets.UTF_8
+        )
         val repo = ClassRepository(file)
         val today = LocalDate.of(2026, 12, 14)
-        repo.addGrade("国际部", today)
-        // 新加的人工年级里班号按「1班」存，年级钉在清单里
-        val added = repo.addClass("国际部", "1", today)
-        assertEquals("1班", added.room.label)
-
-        val rooms = repo.renameGrade("国际部", "国际课程部", today)
-        val moved = rooms.single { it.id == added.room.id }
-        assertEquals("国际课程部", moved.grade)
-        assertEquals("1班", moved.label)
-        // 编码班不受影响
-        assertEquals("高一", rooms.first { it.id == "C-01" }.grade)
+        val room = repo.renameGrade("高一", "高一级", today).single()
+        assertEquals("高一级", room.grade)
+        assertEquals("1班", room.label)
+        assertEquals("G1-01", room.id)
     }
 
     @Test
-    fun `新增的年级是人工年级不随学年滚动`() {
+    fun `新增年级排在最后并且同样按入学年自动升`() {
         writeCodedSenior()
         val repo = ClassRepository(file)
         val today = LocalDate.of(2026, 12, 14)
-        repo.addGrade("职高部", today)
-        val added = repo.addClass("职高部", "1", today)
-        // 不是编码班号：不能补成 26xx（那会被入学年推成某个年级）
-        assertEquals("1班", added.room.label)
-        assertEquals("职高部", added.room.grade)
-        // 十年后年级还是钉在清单里的那个，不会滚成「已毕业」
+        repo.addGrade("实验部", today)
+        assertEquals(listOf("高一", "高二", "高三", "实验部"), repo.gradeDefs())
+
+        // 第 4 个年级 → 入学年 = 2026 - 3 = 2023，填「1」补成 2301
+        val added = repo.addClass("实验部", "1", today)
+        assertEquals("2301", added.room.label)
+        assertEquals("实验部", added.room.grade)
+        // 第二年 9 月：第 4 年级的班也按位置滚出去（变成已毕业），和模板里的年级同一套规则
         assertEquals(
-            "职高部",
-            ClassRepository(file).load(LocalDate.of(2036, 12, 14)).single { it.id == added.room.id }.grade
+            GradeRules.GRADUATED_LABEL,
+            repo.load(LocalDate.of(2027, 9, 1)).single { it.id == added.room.id }.grade
         )
     }
 
     @Test
-    fun `自动升年级的年级不能删`() {
-        writeCodedSenior()
+    fun `加年级会让已毕业的旧班算进新年级时被挡住`() {
+        // 2023 级在 2026 学年已经毕业；把「实验部」加在最后，学制变 4 年，
+        // 2301 就会被算成实验部的班 —— 这种"毕业生变新年级"必须先拦住
+        file.writeText(
+            """
+            { "version": 2, "template": "senior", "nextSeq": 3,
+              "classes": [
+                { "seq": 1, "code": "2601", "id": "C-01", "grade": null },
+                { "seq": 2, "code": "2301", "id": "C-02", "grade": null }
+              ] }
+            """.trimIndent(),
+            Charsets.UTF_8
+        )
         val repo = ClassRepository(file)
-        val error = runCatching { repo.removeGrade("高一") }.exceptionOrNull()
-        assertTrue(error?.message.orEmpty().contains("不能删除"))
-        // 定义还在
-        assertTrue(repo.gradeDefs().any { it.name == "高一" && it.coded })
+        val error = runCatching { repo.addGrade("实验部", LocalDate.of(2026, 12, 14)) }.exceptionOrNull()
+        assertTrue(error?.message.orEmpty().contains("已毕业"))
+        assertTrue(error?.message.orEmpty().contains("2301"))
+        assertEquals(listOf("高一", "高二", "高三"), repo.gradeDefs())
     }
 
     @Test
-    fun `还有班的人工年级不能删_删完班才能删`() {
+    fun `只能删最后一个空年级_中间和前面的不能删`() {
         writeCodedSenior()
         val repo = ClassRepository(file)
         val today = LocalDate.of(2026, 12, 14)
-        repo.addGrade("职高部", today)
-        val added = repo.addClass("职高部", "1", today)
+        assertTrue(
+            runCatching { repo.removeGrade("高一", today) }.exceptionOrNull()?.message.orEmpty().contains("排在最后")
+        )
+        assertTrue(
+            runCatching { repo.removeGrade("高二", today) }.exceptionOrNull()?.message.orEmpty().contains("排在最后")
+        )
+        // 最后一个、里面没班 → 能删；前面的班不受影响
+        repo.removeGrade("高三", today)
+        assertEquals(listOf("高一", "高二"), repo.gradeDefs())
+        assertEquals("高一", repo.load(today).single().grade)
+    }
 
-        val blocked = runCatching { repo.removeGrade("职高部", today) }.exceptionOrNull()
+    @Test
+    fun `最后年级还有班就不能删_删完班才能删`() {
+        writeCodedSenior()
+        val repo = ClassRepository(file)
+        val today = LocalDate.of(2026, 12, 14)
+        repo.addGrade("实验部", today)
+        val added = repo.addClass("实验部", "1", today)
+
+        val blocked = runCatching { repo.removeGrade("实验部", today) }.exceptionOrNull()
         assertTrue(blocked?.message.orEmpty().contains("还有 1 个班"))
 
         repo.removeClass(added.room.id, today)
-        repo.removeGrade("职高部", today)
-        assertTrue(repo.gradeDefs().none { it.name == "职高部" })
+        repo.removeGrade("实验部", today)
+        assertTrue("实验部" !in repo.gradeDefs())
     }
 
     @Test
@@ -353,32 +384,51 @@ class ClassRepositoryTest {
         assertTrue(
             runCatching { repo.renameGrade("高四", "高五") }.exceptionOrNull()?.message.orEmpty().contains("没有「高四」这个年级")
         )
-        assertTrue(repo.gradeDefs().none { it.name == "高五" })
+        assertTrue("高五" !in repo.gradeDefs())
+    }
+
+    @Test
+    fun `往不存在的年级加班会被挡住`() {
+        writeCodedSenior()
+        val repo = ClassRepository(file)
+        val error = runCatching { repo.addClass("高四", "1", LocalDate.of(2026, 12, 14)) }.exceptionOrNull()
+        assertTrue(error?.message.orEmpty().contains("没有「高四」这个年级"))
     }
 
     @Test
     fun `班的删空不影响年级定义_年级还在原地`() {
-        file.writeText(
-            """
-            { "version": 2, "template": "senior", "nextSeq": 3,
-              "classes": [ { "seq": 1, "code": "2601", "id": "C-01", "grade": null } ] }
-            """.trimIndent(),
-            Charsets.UTF_8
-        )
+        writeCodedSenior()
         val repo = ClassRepository(file)
         val today = LocalDate.of(2026, 12, 14)
         repo.removeClass("C-01", today)
         assertTrue(repo.load(today).isEmpty())
         // 高一/高二/高三都还在 —— 界面靠它画「＋ 添加」，否则加不回这个年级
-        assertEquals(listOf("高一", "高二", "高三"), repo.gradeDefs().map { it.name })
+        assertEquals(listOf("高一", "高二", "高三"), repo.gradeDefs())
     }
 
     @Test
     fun `老文件没有 grades 字段时用模板的年级定义`() {
         file.writeText(coded(gradeNames = senior), Charsets.UTF_8)
-        val defs = ClassRepository(file).gradeDefs()
-        assertEquals(senior, defs.map { it.name })
-        assertTrue(defs.all { it.coded })
+        assertEquals(senior, ClassRepository(file).gradeDefs())
+    }
+
+    @Test
+    fun `1_12 的对象写法 grades 也能读出来`() {
+        file.writeText(
+            """
+            { "version": 2, "template": "senior", "nextSeq": 2,
+              "grades": [
+                { "name": "高一级", "coded": true },
+                { "name": "高二级", "coded": true },
+                { "name": "高三级", "coded": true }
+              ],
+              "classes": [ { "seq": 1, "code": "2601", "id": "C-01", "grade": null } ] }
+            """.trimIndent(),
+            Charsets.UTF_8
+        )
+        val repo = ClassRepository(file)
+        assertEquals(listOf("高一级", "高二级", "高三级"), repo.gradeDefs())
+        assertEquals("高一级", repo.load(LocalDate.of(2026, 12, 14)).single().grade)
     }
 
     @Test
@@ -386,13 +436,11 @@ class ClassRepositoryTest {
         writeCodedSenior()
         val repo = ClassRepository(file)
         val today = LocalDate.of(2026, 12, 14)
-        // 在人工年级里填编码：推不出年级，拦下并告诉该怎么填
-        repo.addGrade("职高部", today)
-        val inManual = runCatching { repo.addClass("职高部", "2601", today) }.exceptionOrNull()
-        assertTrue(inManual?.message.orEmpty().contains("人工年级"))
-        assertTrue(repo.load(today).none { it.grade == "职高部" })
-
-        // 在「高二」填 26 级（高一）的编码：会被算成高一，同样拦下
+        repo.addGrade("实验部", today)
+        // 在「实验部」里填 2601：那是高一的班号，会被算成高一 → 拦下
+        val inNew = runCatching { repo.addClass("实验部", "2601", today) }.exceptionOrNull()
+        assertTrue(inNew?.message.orEmpty().contains("是「高一」的班号"))
+        // 在「高二」填 26 级（高一）的编码，同样拦下
         val wrongGrade = runCatching { repo.addClass("高二", "2601", today) }.exceptionOrNull()
         assertTrue(wrongGrade?.message.orEmpty().contains("是「高一」的班号"))
         // 填对的照常加

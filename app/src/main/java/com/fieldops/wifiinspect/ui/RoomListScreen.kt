@@ -74,7 +74,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.fieldops.wifiinspect.data.ClassMigration
-import com.fieldops.wifiinspect.data.GradeDef
 import com.fieldops.wifiinspect.data.GradeRules
 import com.fieldops.wifiinspect.data.RoomInfo
 import com.fieldops.wifiinspect.data.RoomRecord
@@ -299,6 +298,7 @@ fun RoomListScreen(
         GradeManageDialog(
             defs = state.gradeDefs,
             countOf = { grade -> state.classesOf(grade).size },
+            graduatedCount = state.classesOf(GradeRules.GRADUATED_LABEL).size,
             onAdd = onAddGrade,
             onRename = onRenameGrade,
             onRemove = onRemoveGrade,
@@ -620,7 +620,7 @@ private fun ClassGrid(
     // 年级标题按清单里定义的来（含暂时没班的），再补上 load() 排出来的特殊分组
     // （已毕业 / 未入学 / 未分组）。以前只从班级反推，年级一旦被删空就再也加不回去
     val grades = remember(state.classes, state.gradeDefs) {
-        val defined = state.gradeDefs.map { it.name }
+        val defined = state.gradeDefs
         val extra = state.classes.map { it.grade }.distinct().filter { it !in defined }
         if (defined.isEmpty()) extra else defined + extra
     }
@@ -760,18 +760,18 @@ private fun GradeBanner(onClick: () -> Unit) {
 }
 
 /**
- * 年级管理：改名 / 新增人工年级 / 删除空的人工年级。
+ * 年级管理：改名 / 在最后新增年级 / 删除空的最末年级。
  *
- * 两条边界写死在 [ClassRepository] 里，这里只是**提前拦住 + 说清为什么**：
- * - 自动升年级的年级（建校时那几个）只能改名：它占着年级序号（第几个年级 =
- *   入学后第几年），删掉或插入会让所有编码班的年级集体错位；
- * - 新增的年级是「人工年级」：年级钉在清单里，不随学年滚动；里面还有班时不能删
- *   （否则那些班会挂在一个已经不在清单里的分组下）。
+ * 年级表里的**顺序就是年级序号**（第 1 个 = 本学年入学），`2601` 是哪一年级只看
+ * 位置和当前学年 —— 所以新增年级只能加在最后、删除只能删最后且空的（删中间或
+ * 前面的会让后面所有年级整体错位，插中间同理）。这两条边界 [ClassRepository]
+ * 里也各有一道，界面这里只是**提前拦住 + 说清为什么**。
  */
 @Composable
 private fun GradeManageDialog(
-    defs: List<GradeDef>,
+    defs: List<String>,
     countOf: (String) -> Int,
+    graduatedCount: Int,
     onAdd: (String) -> Unit,
     onRename: (String, String) -> Unit,
     onRemove: (String) -> Unit,
@@ -799,15 +799,11 @@ private fun GradeManageDialog(
                 Column {
                     Text(
                         text = if (target != null) {
-                            "只改显示名：已归档的截图、记录、历史周都不会动。" +
-                                if (defs.firstOrNull { it.name == target }?.coded == true) {
-                                    "\n这是自动升年级的年级，改名后照样按入学年自动升。"
-                                } else {
-                                    ""
-                                }
+                            "只改显示名：已归档的截图、记录、历史周都不会动；" +
+                                "年级是按入学年推的，改完名照样自动升年级。"
                         } else {
-                            "新增的年级是「人工年级」：班号填「1」「2」这种，年级不随学年自动升。" +
-                                "\n按入学年自动升年级只对建校时的那几个年级有效。"
+                            "新年级排在最后，和建校时那几个一样按入学年自动升年级：" +
+                                "里面的班用班号编码（填「1」会补成 2601），9 月 1 日一过自动上一级。"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = scheme.onSurfaceVariant
@@ -837,7 +833,12 @@ private fun GradeManageDialog(
                 TextButton(
                     enabled = draft.isNotBlank(),
                     onClick = {
-                        val error = GradeRules.checkGradeName(draft, defs.map { it.name }, self = target)
+                        var error = GradeRules.checkGradeName(draft, defs, self = target)
+                        if (error == null && target == null && graduatedCount > 0) {
+                            // 加在最后 = 学制多一年，原本「已毕业」的旧班会被算进新年级
+                            error = "还有 $graduatedCount 个「已毕业」的旧班 —— 加年级会把它们算成新年级。" +
+                                "先把这些旧班移除，再加年级"
+                        }
                         if (error != null) {
                             notice = error
                         } else {
@@ -861,42 +862,43 @@ private fun GradeManageDialog(
             text = {
                 Column {
                     Text(
-                        text = "「自动升」的年级按入学年推年级，只能改名；" +
-                            "「人工」年级可以新增、改名，空了才能删。",
+                        text = "年级按顺序对应入学年：第 1 个年级 = 本学年入学，2601 就是它的班；" +
+                            "9 月 1 日一过自动升一级。可以改名、在最后新增年级；" +
+                            "只有最后一个且没有班的年级能删。",
                         style = MaterialTheme.typography.bodySmall,
                         color = scheme.onSurfaceVariant
                     )
                     Spacer(Modifier.height(8.dp))
                     LazyColumn(Modifier.heightIn(max = 300.dp)) {
-                        listItems(items = defs, key = { it.name }) { def ->
-                            val count = countOf(def.name)
+                        listItems(items = defs, key = { it }) { name ->
+                            val count = countOf(name)
                             Row(
                                 Modifier.fillMaxWidth().padding(vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(Modifier.weight(1f)) {
-                                    Text(def.name, style = MaterialTheme.typography.bodyMedium)
+                                    Text(name, style = MaterialTheme.typography.bodyMedium)
                                     Text(
-                                        text = (if (def.coded) "自动升年级" else "人工年级") + " · $count 个班",
+                                        text = "$count 个班",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = scheme.onSurfaceVariant
                                     )
                                 }
                                 TextButton(
                                     onClick = {
-                                        editing = def.name
+                                        editing = name
                                         adding = false
-                                        draft = def.name
+                                        draft = name
                                         notice = null
                                     },
                                     contentPadding = PaddingValues(horizontal = 6.dp)
                                 ) {
                                     Text("改名", fontSize = 13.sp)
                                 }
-                                if (!def.coded) {
+                                if (name == defs.lastOrNull()) {
                                     if (count == 0) {
                                         TextButton(
-                                            onClick = { onRemove(def.name) },
+                                            onClick = { onRemove(name) },
                                             contentPadding = PaddingValues(horizontal = 6.dp)
                                         ) {
                                             Text("删除", fontSize = 13.sp, color = scheme.error)
