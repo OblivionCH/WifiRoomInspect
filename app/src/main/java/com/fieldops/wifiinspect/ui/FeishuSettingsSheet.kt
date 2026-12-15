@@ -133,9 +133,9 @@ fun FeishuSettingsSheet(
             Text("② 表格链接", fontWeight = FontWeight.Medium, fontSize = 14.sp)
             Spacer(Modifier.height(2.dp))
             Text(
-                text = "在电脑上打开那张多维表格，把浏览器地址栏整条链接复制过来" +
-                    "（形如 https://xxx.feishu.cn/base/bascn…?table=tbl…）。" +
-                    "记得把应用加成协作者：表右上角 ⋯ → 更多 → 添加文档应用。",
+                text = "还没有表？在飞书「云文档」→ 新建 → 多维表格（空白那张，别用电子表格），" +
+                    "打开后把浏览器地址栏整条链接复制过来（形如 https://xxx.feishu.cn/base/bascn…?table=tbl…）。" +
+                    "再把应用加成可编辑协作者：表右上角 ⋯ → 更多 → 添加文档应用。",
                 style = MaterialTheme.typography.bodySmall,
                 color = scheme.onSurfaceVariant
             )

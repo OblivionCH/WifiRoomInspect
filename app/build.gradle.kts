@@ -15,10 +15,10 @@ android {
         applicationId = "com.fieldops.wifiinspect"
         minSdk = 26          // Android 8.0+，覆盖绝大多数在用设备
         targetSdk = 35
-        // 32 = 1.11.0 核验后修正（漏写 ssid、5xx 不重试、失败报告缺周号）。
-        //      版本名不变，但 code 要加：装过 31 的人覆盖安装才认得出是新包
-        versionCode = 32
-        versionName = "1.11.0"
+        // 33 = 1.11.1：飞书设置面板补「还没有表怎么建」的指引（用户反馈卡在"应用里那个
+        //      多维表格插件"—— 台账要在云文档里新建，不是应用能力）。纯文案改动，功能不变
+        versionCode = 33
+        versionName = "1.11.1"
     }
 
     buildTypes {
