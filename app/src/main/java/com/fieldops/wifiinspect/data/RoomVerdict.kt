@@ -39,7 +39,7 @@ enum class RoomVerdict(
      */
     SSID_MISMATCH("串网", "🔶", Severity.WARNING),
 
-    /** 通了但不达标：延时超 400ms 或下行低于 2Mbps。 */
+    /** 通了但不达标：延时超 400ms 或下行低于 0.5Mbps（即 NetProbe 的 normal 为 false）。 */
     SLOW("网络差", "⚠️", Severity.WARNING),
 
     OK("正常", "✅", Severity.OK);

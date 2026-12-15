@@ -56,7 +56,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.fieldops.wifiinspect.data.ProbeStage
 import com.fieldops.wifiinspect.data.RoomInfo
+import com.fieldops.wifiinspect.data.RoomMarks
 import com.fieldops.wifiinspect.data.RoomRecord
+import com.fieldops.wifiinspect.data.RoomVerdict
+import com.fieldops.wifiinspect.data.RoomVerdicts
 import com.fieldops.wifiinspect.data.TermAnchor
 import com.fieldops.wifiinspect.data.TermWeek
 import kotlinx.coroutines.launch
@@ -73,6 +76,11 @@ import kotlin.math.roundToInt
  * 卡片左上角与结论行的底边，截图时先把整个 View 画成 Bitmap 再按合并后的
  * 范围裁。归档出去只有数据，没有「重试 / 截图归档」这两个按钮。
  *
+ * 1.11.3 起这里同时是「本周结论」唯一的落点：原来单独一张卡的八档结论 /
+ * 附加标记 / 信号强度，现在就是下面那一行结论，会一起进归档图。所以卡片
+ * 上不再有第二处写着「正常 / 不正常」—— 两处说法不一致时没人知道信哪句。
+ * 「标记：连不上 WiFi（没信号）」仍然留着，但挪到按钮下面（不进截图）。
+ *
  * 表盘只在测试过程中出现 —— 它是个动画，不是常驻控件。点「开始测试」时
  * 向下展开，测完收起，卡片恢复成紧凑的两行数据。
  */
@@ -85,6 +93,13 @@ fun NetTestCard(
     stage: ProbeStage?,
     liveSpeed: Double,
     ssid: String?,
+    /** 本班登记的 SSID，用来判断「串网」和「未登记WiFi」，不显示在卡片上。 */
+    expectedSsid: String?,
+    /**
+     * 当前连着的 SSID，只用来判串网。翻历史周时调用方要传 null ——
+     * 拿今天连的网去判上周有没有串网，只会得出错误结论。
+     */
+    currentSsid: String?,
     /**
      * 教学周锚点，用来在「测试时间」后面补一个「第几周」。
      *
@@ -94,6 +109,7 @@ fun NetTestCard(
     termAnchor: TermAnchor?,
     onStart: () -> Unit,
     onCancel: () -> Unit,
+    onToggleNoSignal: () -> Unit,
     onPickClass: () -> Unit,
     onCapture: (Bitmap) -> Unit,
     onCaptureFailed: () -> Unit,
@@ -136,13 +152,18 @@ fun NetTestCard(
         net?.downMbps?.let { fmt(it) } ?: "—"
     }
 
-    val verdict: String? = when {
-        running -> null
-        net == null -> null
-        net.normal -> "正常"
-        else -> "不正常"
+    // 八档结论：和首页格子、飞书表格共用同一份规则（RoomVerdicts.of），
+    // 不是这里自己判的「正常 / 不正常」。人工标记、归档截图、串网都会参与。
+    val verdict = RoomVerdicts.of(record, expectedSsid, currentSsid)
+    val flags = RoomVerdicts.flags(record, expectedSsid)
+    val marked = record?.mark == RoomMarks.NO_SIGNAL
+    val verdictColor = when (verdict.severity) {
+        // 颜色只表达「要不要现在去现场」，红 / 次色 / 主色 / 灰四档
+        RoomVerdict.Severity.CRITICAL -> scheme.error
+        RoomVerdict.Severity.WARNING -> scheme.secondary
+        RoomVerdict.Severity.OK -> scheme.primary
+        RoomVerdict.Severity.PENDING -> scheme.onSurfaceVariant
     }
-    val verdictColor = if (net?.normal == true) scheme.primary else scheme.error
 
     SectionCard(
         title = "网络测试",
@@ -284,27 +305,66 @@ fun NetTestCard(
                     )
                 }
 
-                verdict != null -> Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(verdictColor)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "结论：$verdict",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = verdictColor
-                    )
-                }
-
-                else -> Text(
+                // 什么都没做过：不给「结论：未测」这种像状态的字样，直白说没测过
+                verdict == RoomVerdict.NOT_TESTED -> Text(
                     text = "还没测过这个班的网络",
                     fontSize = 13.sp,
                     color = scheme.onSurfaceVariant
                 )
+
+                else -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(verdictColor)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "结论：${verdict.label}",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = verdictColor
+                        )
+                    }
+                    // 第二行：附加标记 + 信号强度。都没有就整行不画，不占高度
+                    val rssi = record?.net?.rssi
+                    if (flags.isNotEmpty() || rssi != null) {
+                        Spacer(Modifier.height(6.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            flags.forEach { flag ->
+                                Text(
+                                    text = flag.label,
+                                    fontSize = 11.sp,
+                                    color = scheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .padding(end = 6.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(scheme.surfaceVariant)
+                                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                                )
+                            }
+                            if (rssi != null) {
+                                Text(
+                                    text = "$rssi dBm",
+                                    fontSize = 11.sp,
+                                    color = scheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                    // 第三行：该查什么。正常的时候不写 —— 截图里多一句「三项都达标」没信息量
+                    verdictHint(verdict)?.let { hint ->
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = hint,
+                            fontSize = 12.sp,
+                            color = scheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
             }
         }
 
@@ -362,6 +422,25 @@ fun NetTestCard(
                     Text("截图归档", fontSize = 14.sp, fontWeight = FontWeight.Medium)
                 }
             }
+        }
+
+        // 「无信号」标记入口。它是测速**写不出来**的唯一一件事：手机连不上这个班
+        // 的 AP 时测试根本开不了，那一周在数据里跟"还没测"一模一样。
+        // 放在按钮下面、不进截图（裁剪下边界停在上面结论那一行）；测着的时候不画，
+        // 免得和「取消测试」两个动作打架 —— 测出结果时标记本来就会被自动撤掉。
+        if (!readOnly && !running) {
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = if (marked) "取消「无信号」标记" else "连不上 WiFi？标记为无信号",
+                fontSize = 12.sp,
+                color = if (marked) scheme.primary else scheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onToggleNoSignal)
+                    .padding(vertical = 10.dp)
+            )
         }
     }
 }
@@ -472,6 +551,23 @@ private fun ArrowIcon(color: Color) {
 }
 
 private fun fmt(value: Double): String = String.format(Locale.US, "%.1f", value)
+
+/**
+ * 结论下面那句「接下来看什么」。
+ *
+ * 只在需要动作或证据不全时出现；[RoomVerdict.OK] 和 [RoomVerdict.NOT_TESTED]
+ * 返回 null —— 前者「正常」两个字已经说完了，后者卡片上直接写着"还没测过"。
+ */
+private fun verdictHint(verdict: RoomVerdict): String? = when (verdict) {
+    RoomVerdict.NO_SIGNAL -> "已标记为连不上本班 WiFi。能测出结果时标记会自动取消。"
+    RoomVerdict.NOT_TESTED -> null
+    RoomVerdict.ARCHIVED_ONLY -> "有归档截图，但没有测速记录 —— 图是导进来的，不是当场测出来的。"
+    RoomVerdict.TESTED_ONLY -> "测过速但没有归档截图，导出包里少一张证据。"
+    RoomVerdict.OFFLINE -> "连上了 WiFi 但公网不通。先看认证页 / 端口，再看交换机和出口。"
+    RoomVerdict.SSID_MISMATCH -> "当前连的不是本班该连的 AP，测出来的数据不代表这个班。回这个班重连再测。"
+    RoomVerdict.SLOW -> "通了但不达标（延时 > 400ms 或下行 < 0.5Mbps）。先看信号强度，再看 AP 负载。"
+    RoomVerdict.OK -> null
+}
 
 /**
  * 表盘量程跟着当前速度走。

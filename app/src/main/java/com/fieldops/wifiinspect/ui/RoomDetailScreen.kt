@@ -10,7 +10,6 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -80,12 +79,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.fieldops.wifiinspect.data.RoomFlag
 import com.fieldops.wifiinspect.data.RoomInfo
-import com.fieldops.wifiinspect.data.RoomMarks
 import com.fieldops.wifiinspect.data.RoomRecord
-import com.fieldops.wifiinspect.data.RoomVerdict
-import com.fieldops.wifiinspect.data.RoomVerdicts
 import com.fieldops.wifiinspect.data.ShotRecord
 import com.fieldops.wifiinspect.data.TestApp
 import com.fieldops.wifiinspect.data.TestAppPrefs
@@ -107,7 +102,11 @@ import java.io.File
  * 归档一张就算完成，删掉就回到未完成。
  */
 
-/** 「网络测试」在 LazyColumn 里的位置：header / network / nettest / archive。 */
+/**
+ * 「网络测试」在 LazyColumn 里的位置：header(0) / network(1) / nettest(2) / archive(3)。
+ * 截图前要滚到它，顺序变了这里必须跟着改（以前中间还夹着一张「本周结论」，
+ * 1.11.3 并进网络测试卡之后这个下标才第一次真的是网络测试）。
+ */
 private const val NET_TEST_ITEM_INDEX = 2
 @Composable
 fun RoomDetailScreen(
@@ -301,15 +300,6 @@ fun RoomDetailScreen(
                     onOpenLocationSettings = openLocationSettings
                 )
             }
-            item("verdict") {
-                VerdictCard(
-                    record = record,
-                    expectedSsid = state.ssidOf(room),
-                    currentSsid = state.wifi.ssid,
-                    readOnly = !state.isCurrentWeek,
-                    onToggleNoSignal = onToggleNoSignal
-                )
-            }
             item("nettest") {
                 NetTestCard(
                     room = room,
@@ -319,10 +309,14 @@ fun RoomDetailScreen(
                     stage = state.netStage,
                     liveSpeed = liveSpeed,
                     ssid = state.wifi.ssid,
+                    expectedSsid = state.ssidOf(room),
+                    // 历史周传 null：拿今天连的网去判上周有没有串网，只会得出错误结论
+                    currentSsid = if (state.isCurrentWeek) state.wifi.ssid else null,
                     termAnchor = state.termAnchor,
                     readOnly = !state.isCurrentWeek,
                     onStart = onRunNetTest,
                     onCancel = onCancelNetTest,
+                    onToggleNoSignal = onToggleNoSignal,
                     onPickClass = onPickClass,
                     onCapture = onCaptureNet,
                     onCaptureFailed = {
@@ -493,113 +487,6 @@ private fun DetailHeader(
 // 已抽到 SectionCard.kt，三块内容共用，保证标题字号和内边距一致
 
 // ------------------------------------------------------------------ 网络连接
-
-/**
- * 本周结论 + 「标记：连不上 WiFi」。
- *
- * 这一块存在的理由只有一个：**「无信号」是测速写不出来的**。手机连不上这个班的
- * AP 时测试根本开不了，那一周它在数据里跟"还没测"一模一样。所以给一个人工按钮，
- * 让"没信号"这件事至少能留下痕迹。
- *
- * 结论本身不落盘（见 [RoomVerdicts]），这里显示的八档是"测速记录 + 归档截图 +
- * 应连 SSID + 人工标记"四样东西现算的。所以测完速标记会自动失效 ——
- * 能测出结论就说明连上了，不用人再点一次取消。
- */
-@Composable
-private fun VerdictCard(
-    record: RoomRecord?,
-    expectedSsid: String?,
-    currentSsid: String?,
-    readOnly: Boolean,
-    onToggleNoSignal: () -> Unit
-) {
-    val scheme = MaterialTheme.colorScheme
-    val verdict = RoomVerdicts.of(record, expectedSsid, currentSsid)
-    val flags = RoomVerdicts.flags(record, expectedSsid)
-    val marked = record?.mark == RoomMarks.NO_SIGNAL
-
-    SectionCard(title = "本周结论") {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = verdict.label,
-                style = MaterialTheme.typography.titleMedium,
-                color = when (verdict.severity) {
-                    // 颜色只表达"要不要现在去现场"，红 / 主色 / 灰三档足够了
-                    RoomVerdict.Severity.CRITICAL -> scheme.error
-                    RoomVerdict.Severity.WARNING -> scheme.secondary
-                    RoomVerdict.Severity.OK -> scheme.primary
-                    RoomVerdict.Severity.PENDING -> scheme.onSurfaceVariant
-                }
-            )
-            Spacer(Modifier.width(8.dp))
-            flags.forEach { flag ->
-                Text(
-                    text = flag.label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = scheme.onSurfaceVariant,
-                    modifier = Modifier
-                        .padding(end = 6.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(scheme.surfaceVariant)
-                        .padding(horizontal = 5.dp, vertical = 1.dp)
-                )
-            }
-            record?.net?.rssi?.let { rssi ->
-                Spacer(Modifier.weight(1f))
-                Text(
-                    text = "$rssi dBm",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = scheme.onSurfaceVariant
-                )
-            }
-        }
-
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = when (verdict) {
-                RoomVerdict.NO_SIGNAL ->
-                    "这一周没有测速记录，标记为连不上本班 WiFi。能连上并测出结果时，标记会自动取消。"
-                RoomVerdict.NOT_TESTED ->
-                    "这一周还没有任何记录：没测速，也没有归档截图。"
-                RoomVerdict.ARCHIVED_ONLY ->
-                    "有归档截图，但没有测速记录 —— 图是导进来的，不是当场测出来的。"
-                RoomVerdict.TESTED_ONLY ->
-                    "测过速但没有归档截图。截图是「完成」的凭据，少这一张导出包里就没有证据。"
-                RoomVerdict.OFFLINE ->
-                    "连上了 WiFi，但公网不通。先看认证页 / 端口，再看交换机和出口。"
-                RoomVerdict.SSID_MISMATCH ->
-                    "网是通的，但当前连的不是本班该连的 AP —— 测出来的数据不代表这个班。回这个班重连再测。"
-                RoomVerdict.SLOW ->
-                    "通了但不达标（延时 > 400ms 或下行 < 2Mbps）。先看信号强度，再看 AP 负载。"
-                RoomVerdict.OK ->
-                    "延时、下行、连通三项都达标，SSID 也对得上。"
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = scheme.onSurfaceVariant
-        )
-
-        Spacer(Modifier.height(10.dp))
-        OutlinedButton(
-            onClick = onToggleNoSignal,
-            enabled = !readOnly,
-            modifier = Modifier.fillMaxWidth(),
-            border = BorderStroke(
-                1.dp,
-                if (marked) scheme.primary.copy(alpha = 0.6f) else scheme.outline.copy(alpha = 0.6f)
-            )
-        ) {
-            Text(if (marked) "取消「无信号」标记" else "标记：连不上 WiFi（没信号）")
-        }
-        if (readOnly) {
-            Spacer(Modifier.height(4.dp))
-            Text(
-                "历史周只读，切回本周才能改标记",
-                style = MaterialTheme.typography.labelSmall,
-                color = scheme.onSurfaceVariant
-            )
-        }
-    }
-}
 
 @Composable
 private fun NetworkCard(

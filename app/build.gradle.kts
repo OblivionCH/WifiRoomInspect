@@ -15,10 +15,11 @@ android {
         applicationId = "com.fieldops.wifiinspect"
         minSdk = 26          // Android 8.0+，覆盖绝大多数在用设备
         targetSdk = 35
-        // 34 = 1.11.2：支持知识库（/wiki/）里的多维表格 —— 链接里的节点 token 不是
-        //      app_token，保存时先调 wiki get_node 换出来再落绑定。1.11.1 是配置引导文案
-        versionCode = 34
-        versionName = "1.11.2"
+        // 35 = 1.11.3：删掉「本周结论」那张独立卡，八档结论 / 标记 / 信号强度并进
+        //      网络测试卡的结论行（会跟着归档截图走），截图范围不再被多推一屏。
+        //      34 是 1.11.2 支持知识库（/wiki/）链接
+        versionCode = 35
+        versionName = "1.11.3"
     }
 
     buildTypes {
