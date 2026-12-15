@@ -27,6 +27,20 @@ sealed interface FeishuLinkResult {
     data class Ok(val target: FeishuTarget) : FeishuLinkResult
 
     /**
+     * 知识库（wiki）里的多维表格。
+     *
+     * URL 长这样：`https://xxx.feishu.cn/wiki/GINQweDDRieb…?table=tblJkMHTFpZ…`
+     * —— 它在飞书里是一张正常的表（也能打开、也能加协作者、也能编辑），但
+     * **`/wiki/` 后面那段是知识库节点 token，不是 app_token**，直接拿去调
+     * Bitable 接口会报 `app_token is invalid`。
+     *
+     * 要换：`GET /open-apis/wiki/v2/spaces/get_node?token=<节点 token>` 返回
+     * `node.obj_token`（当 `obj_type == "bitable"` 时就是 app_token）。
+     * 换这一下要联网、要凭证，所以解析阶段只拆 token，换留给 [FeishuSync]。
+     */
+    data class Wiki(val nodeToken: String, val tableId: String) : FeishuLinkResult
+
+    /**
      * 解析失败。[reason] 是**直接弹给用户看**的中文句子，必须能指导下一步动作，
      * 不能是「格式错误」这种说了等于没说的话。
      */
@@ -67,10 +81,32 @@ object FeishuLink {
         // 先按 URL 形状分类，再谈取 token —— 顺序反了会把 wiki 链接里的
         // `?table=` 错误地当成本表的表 ID（wiki 链接也带 table 参数）
         when {
-            lowered.contains("/wiki/") -> return FeishuLinkResult.Invalid(
-                "这是知识库（wiki）链接，App 认不出它背后是哪张表。" +
-                    "请在浏览器打开那张多维表格（地址栏里是 /base/），再复制整条链接"
-            )
+            lowered.contains("/wiki/") -> {
+                // 知识库里的多维表格。链接里的 table= 就是真 table_id，只差 app_token，
+                // 所以要联网调一次 wiki/v2/spaces/get_node（见 [FeishuLinkResult.Wiki]）
+                val afterWiki = text.substringAfter("/wiki/")
+                val nodeToken = afterWiki
+                    .substringBefore('?')
+                    .substringBefore('#')
+                    .substringBefore('/')
+                    .trim()
+                if (!isTokenLike(nodeToken)) {
+                    return FeishuLinkResult.Invalid(
+                        "知识库链接里 /wiki/ 后面那段标识不像飞书的节点 token，可能复制少了"
+                    )
+                }
+                val tableId = queryParam(afterWiki, "table")
+                    ?: return FeishuLinkResult.Invalid(
+                        "这是知识库（wiki）链接，但里面缺 table=… 这一段，所以不知道写哪张数据表。" +
+                            "请点开表里任意一个视图，再复制地址栏整条链接"
+                    )
+                if (!isTokenLike(tableId) || !tableId.startsWith(TABLE_ID_PREFIX)) {
+                    return FeishuLinkResult.Invalid(
+                        "知识库链接里 table=… 那一段应该以 tbl 开头，检查是不是复制错了"
+                    )
+                }
+                return FeishuLinkResult.Wiki(nodeToken, tableId)
+            }
 
             lowered.contains("/sheets/") -> return FeishuLinkResult.Invalid(
                 "这是电子表格（sheet）链接，不是多维表格。飞书多维表格的地址栏里是 /base/"

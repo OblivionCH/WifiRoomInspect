@@ -89,6 +89,66 @@ class FeishuSync(
         }
     }
 
+    // ---------------------------------------------------------------- 知识库链接
+
+    /**
+     * 把知识库（wiki）链接解析成可用的表。
+     *
+     * 知识库里的多维表格，URL 里是 `/wiki/<节点 token>?table=tbl…` —— 节点 token
+     * **不是** app_token，直接拿去调 Bitable 接口会报 `app_token is invalid`。
+     * 先用 [FeishuClient.getWikiNode] 换出真正的 app_token，再拼上链接里的 table_id。
+     *
+     * 换这一下要联网（token 可能缓存着），所以放在「保存并测试」那一步，不做纯字符串解析。
+     * 最常见的两种失败（没开知识库权限 / 应用不是知识库成员）修法完全不同，
+     * 所以错误码在这里单独翻，不能套 Bitable 那句"把应用加成协作者"。
+     */
+    @Synchronized
+    fun resolveWikiTarget(nodeToken: String, tableId: String): FeishuTarget {
+        val credentials = config.credentials()
+            ?: throw FeishuException(
+                FeishuException.Kind.AUTH,
+                null,
+                "还没填飞书应用的 App ID / App Secret"
+            )
+        val token = tokenOf(credentials)
+        val node = try {
+            withRetry() { client.getWikiNode(token, nodeToken) }
+        } catch (e: FeishuException) {
+            throw explainWiki(e)
+        }
+        if (node.objType != "bitable") {
+            throw FeishuException(
+                FeishuException.Kind.UNKNOWN,
+                null,
+                "这个知识库节点不是多维表格（是 ${node.objType.ifEmpty { "未知类型" }}）。请粘那张多维表格的链接"
+            )
+        }
+        if (node.objToken.isEmpty()) {
+            throw FeishuException(
+                FeishuException.Kind.UNKNOWN,
+                null,
+                "飞书没返回这张表的标识，确认这个知识库节点是多维表格后再试"
+            )
+        }
+        return FeishuTarget(node.objToken, tableId)
+    }
+
+    /** 知识库接口的错误码翻人话。和 Bitable 那套不同：这里要的是知识库权限，不是表协作者。 */
+    private fun explainWiki(e: FeishuException): FeishuException {
+        val code = e.code ?: return e
+        val message = when (code) {
+            // 应用没开这个 API 权限（token 有、scope 没有）
+            99991672 -> "应用还没开通知识库权限：开放平台 → 权限管理 → 搜「查看知识空间节点信息」开通，" +
+                "再「创建版本 → 申请发布」"
+            // 开了权限，但应用读不到这个知识库 / 这个节点
+            131006 -> "应用读不到这个知识库节点：把应用加进这个知识库的成员（知识库设置 → 成员 → 添加应用），" +
+                "或把应用加成本表的可编辑协作者"
+            131005 -> "知识库里找不到这个节点：确认链接是那张多维表格的、表没被删，再复制一次链接"
+            else -> return e
+        }
+        return FeishuException(e.kind, code, message)
+    }
+
     // ---------------------------------------------------------------- 同步
 
     /** 把队列里的脏周全写一遍。调用方负责放到 IO 线程上。 */

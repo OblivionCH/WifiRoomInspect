@@ -241,4 +241,32 @@ class FeishuClientTest {
         assertTrue(error.message.contains("1234567"))
         assertNotNull(error.message)
     }
+
+    // ---------------------------------------------------------------- 知识库节点
+
+    @Test
+    fun `换知识库节点走的是 wiki get_node 接口`() {
+        fake.wikiNodes["wikcnNode123"] = "bascnRealApp456" to "bitable"
+
+        val node = client.getWikiNode("t-abc", "wikcnNode123")
+
+        val request = fake.requestsTo("/wiki/v2/spaces/get_node").single()
+        assertEquals("GET", request.method)
+        assertEquals("Bearer t-abc", request.auth)
+        // 节点 token 放在 query 的 token= 里，不是拼在路径上
+        assertTrue(request.query.contains("token=wikcnNode123"))
+        assertEquals("bascnRealApp456", node.objToken)
+        assertEquals("bitable", node.objType)
+    }
+
+    @Test
+    fun `知识库节点读不到归到权限问题且不重试`() {
+        // 131006 = 节点权限不足（应用不是知识库成员）
+        fake.wikiNodeError = 131006 to "node permission denied"
+        val error = runCatching { client.getWikiNode("t", "wikcnNode123") }
+            .exceptionOrNull() as FeishuException
+        assertEquals(FeishuException.Kind.PERMISSION, error.kind)
+        assertTrue(!error.retryable)
+        assertEquals(131006, error.code)
+    }
 }

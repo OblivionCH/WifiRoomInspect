@@ -1153,7 +1153,6 @@ class InspectionViewModel(
             _state.update { it.copy(feishuError = parsed.reason) }
             return
         }
-        val target = (parsed as FeishuLinkResult.Ok).target
         viewModelScope.launch {
             _state.update {
                 it.copy(feishuBusy = true, feishuStage = "正在保存…", feishuError = null, feishuReport = null)
@@ -1161,6 +1160,17 @@ class InspectionViewModel(
             val connection = withContext(Dispatchers.IO) {
                 runCatching {
                     feishuPrefs.saveCredentials(FeishuCredentials(appId.trim(), secret))
+                    // /base/ 链接直接就是目标；/wiki/ 链接（表建在知识库里）的节点 token
+                    // 不是 app_token，得先联网换一次 —— 换不出来就别存绑定，
+                    // 否则后面每次同步都撞同一个错
+                    val target = when (parsed) {
+                        is FeishuLinkResult.Ok -> parsed.target
+                        is FeishuLinkResult.Wiki -> {
+                            _state.update { it.copy(feishuStage = "正在解析知识库链接…") }
+                            feishuSync.resolveWikiTarget(parsed.nodeToken, parsed.tableId)
+                        }
+                        else -> throw IllegalStateException("链接解析结果异常")
+                    }
                     feishuPrefs.saveBinding(school.id, target, link.trim())
                     feishuSync.test { stage ->
                         _state.update { it.copy(feishuStage = stage) }

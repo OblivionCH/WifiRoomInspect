@@ -355,6 +355,63 @@ class FeishuSyncTest {
         assertTrue(fake.requests.isEmpty())
     }
 
+    // ---------------------------------------------------------------- 知识库链接
+
+    @Test
+    fun `知识库节点换成真 app_token 之后表就能用`() {
+        // 表建在知识库里时链接是 /wiki/<节点 token>。节点 token 不是 app_token，
+        // 要先调 wiki get_node 换 —— 换出来的才是 Bitable 接口认的那一段
+        fake.wikiNodes["wikcnNode123"] = "bascnRealApp456" to "bitable"
+
+        val target = sync.resolveWikiTarget("wikcnNode123", "tblXyZ789")
+
+        assertEquals("bascnRealApp456", target.appToken)
+        assertEquals("tblXyZ789", target.tableId)
+        assertTrue(fake.requestsTo("/wiki/v2/spaces/get_node").isNotEmpty())
+        // 换出来的 target 落成绑定之后，整条链路（token → 列清单）照常走 Bitable 接口，
+        // 不需要任何 wiki 环节 —— 保存设置那一步就是这么接的
+        config.saveBinding("s1", target, "https://x.feishu.cn/wiki/wikcnNode123?table=tblXyZ789")
+        val connection = sync.test()
+        assertTrue(connection.ok)
+        assertEquals(FeishuSheet.FIXED_COLUMNS.size, connection.missingColumns.size)
+    }
+
+    @Test
+    fun `知识库节点不是多维表格时说清楚`() {
+        fake.wikiNodes["wikcnNode123"] = "doxcnDoc456" to "docx"
+
+        val error = runCatching { sync.resolveWikiTarget("wikcnNode123", "tblXyZ789") }
+            .exceptionOrNull() as FeishuException
+
+        assertTrue(error.message.contains("不是多维表格"))
+        assertTrue(error.message.contains("docx"))
+    }
+
+    @Test
+    fun `没开知识库权限时告诉去哪儿开`() {
+        fake.wikiNodeError = 99991672 to "permission denied"
+
+        val error = runCatching { sync.resolveWikiTarget("wikcnNode123", "tblXyZ789") }
+            .exceptionOrNull() as FeishuException
+
+        // 不能套 Bitable 那句「把应用加成协作者」—— 这里连表都没读到，缺的是 API 权限
+        assertTrue(error.message.contains("查看知识空间节点信息"))
+        assertTrue(error.message.contains("发布"))
+        assertTrue(!error.retryable)
+    }
+
+    @Test
+    fun `应用不是知识库成员时指向成员设置`() {
+        fake.wikiNodeError = 131006 to "wiki space permission denied"
+
+        val error = runCatching { sync.resolveWikiTarget("wikcnNode123", "tblXyZ789") }
+            .exceptionOrNull() as FeishuException
+
+        assertTrue(error.message.contains("知识库"))
+        assertTrue(error.message.contains("成员"))
+        assertTrue(!error.retryable)
+    }
+
     // ---------------------------------------------------------------- 初始化周行
 
     @Test

@@ -65,6 +65,15 @@ data class FeishuField(
 )
 
 /**
+ * 知识库（wiki）里一个节点的信息，只取我们关心的两样。
+ *
+ * 知识库里的多维表格，链接是 `/wiki/<节点 token>?table=tbl…` —— 节点 token 不是
+ * app_token，拿它直接调 Bitable 接口会报 `app_token is invalid`。要调
+ * `wiki/v2/spaces/get_node` 换出 [objToken]（`obj_type == "bitable"` 时它就是 app_token）。
+ */
+data class FeishuWikiNode(val objToken: String, val objType: String)
+
+/**
  * 唯一碰网络的一层。**别的文件不许直接开 HTTP** —— 让所有请求走同一个地方，
  * 才谈得上统一超时、统一错误映射、统一"网不通时换一条链路再试"。
  *
@@ -109,6 +118,30 @@ class FeishuClient(
         }
         val expireSeconds = json.optLong("expire", 7200L).coerceAtLeast(60L)
         return FeishuToken(token, System.currentTimeMillis() + expireSeconds * 1000L)
+    }
+
+    // ---------------------------------------------------------------- 知识库节点
+
+    /**
+     * 把知识库节点 token 换成真正的云文档 token。
+     *
+     * 只给「表建在知识库里」的链接用（见 [FeishuLinkResult.Wiki]）。返回里
+     * [FeishuWikiNode.objType] 必须再验一次是不是 `bitable` —— 知识库节点也可能是
+     * 文档 / 表格 / 思维导图，只是链接长得一模一样。
+     */
+    fun getWikiNode(token: String, nodeToken: String): FeishuWikiNode {
+        val path = "/open-apis/wiki/v2/spaces/get_node?token=" + encode(nodeToken)
+        val json = call("GET", path, token, null)
+        val node = json.optJSONObject("data")?.optJSONObject("node")
+            ?: throw FeishuException(
+                FeishuException.Kind.UNKNOWN,
+                null,
+                "飞书没有返回知识库节点信息，检查链接是不是这张表的"
+            )
+        return FeishuWikiNode(
+            objToken = node.optString("obj_token").trim(),
+            objType = node.optString("obj_type").trim()
+        )
     }
 
     // ---------------------------------------------------------------- 列
@@ -227,6 +260,10 @@ class FeishuClient(
     }
 
     // ---------------------------------------------------------------- 内部
+
+    /** 只给 query 里的 token 用。飞书 token 本形如 base62，这里是防手输时混进 `&` 之类。 */
+    private fun encode(value: String): String =
+        runCatching { java.net.URLEncoder.encode(value, "UTF-8") }.getOrDefault(value)
 
     private fun fieldsPath(target: FeishuTarget): String =
         "/open-apis/bitable/v1/apps/${target.appToken}/tables/${target.tableId}/fields"
@@ -394,6 +431,8 @@ class FeishuClient(
             99991661, 99991663, 99991664, 99991668 -> FeishuException.Kind.AUTH
             // 应用未开通 bitable 权限 / 不是这张表的协作者
             99991672, 91403 -> FeishuException.Kind.PERMISSION
+            // 知识库节点读不到（不是成员 / 没有节点阅读权限）
+            131006 -> FeishuException.Kind.PERMISSION
             // WrongFieldId / 字段不存在 / 字段名重复
             1254009, 1254010, 1254046 -> FeishuException.Kind.STRUCTURE
             99991400 -> FeishuException.Kind.RATE_LIMIT

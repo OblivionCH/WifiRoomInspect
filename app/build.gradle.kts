@@ -15,10 +15,10 @@ android {
         applicationId = "com.fieldops.wifiinspect"
         minSdk = 26          // Android 8.0+，覆盖绝大多数在用设备
         targetSdk = 35
-        // 33 = 1.11.1：飞书设置面板补「还没有表怎么建」的指引（用户反馈卡在"应用里那个
-        //      多维表格插件"—— 台账要在云文档里新建，不是应用能力）。纯文案改动，功能不变
-        versionCode = 33
-        versionName = "1.11.1"
+        // 34 = 1.11.2：支持知识库（/wiki/）里的多维表格 —— 链接里的节点 token 不是
+        //      app_token，保存时先调 wiki get_node 换出来再落绑定。1.11.1 是配置引导文案
+        versionCode = 34
+        versionName = "1.11.2"
     }
 
     buildTypes {

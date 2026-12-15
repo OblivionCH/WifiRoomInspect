@@ -44,12 +44,40 @@ class FeishuLinkTest {
     }
 
     @Test
-    fun `wiki 链接要拒绝并给出替代做法`() {
-        val result = FeishuLink.parse("https://x.feishu.cn/wiki/wikcnABC123?table=tblAAA222")
+    fun `知识库里的多维表格解析出节点 token 和表 ID`() {
+        // 真实链接（学校知识库里的表）。/wiki/ 后面是节点 token，不是 app_token ——
+        // 要联网调 wiki get_node 换，所以解析结果单独一种，不能当 Ok 直接用
+        val url = "https://hongyihs.feishu.cn/wiki/GINQweDDRieb2skchx3c4cz1nfc" +
+            "?table=tblJkMHTFpZpzqVV&view=vewt50Iq8M"
+        val result = FeishuLink.parse(url)
+        assertTrue(result is FeishuLinkResult.Wiki)
+        val wiki = result as FeishuLinkResult.Wiki
+        assertEquals("GINQweDDRieb2skchx3c4cz1nfc", wiki.nodeToken)
+        assertEquals("tblJkMHTFpZpzqVV", wiki.tableId)
+    }
+
+    @Test
+    fun `知识库链接换行空格和参数顺序都不影响`() {
+        val url = "\n https://x.feishu.cn/wiki/wikcnNode123?from=share&table=tblAAA222 \n"
+        val wiki = FeishuLink.parse(url) as FeishuLinkResult.Wiki
+        assertEquals("wikcnNode123", wiki.nodeToken)
+        assertEquals("tblAAA222", wiki.tableId)
+    }
+
+    @Test
+    fun `知识库链接缺 table 也要说清缺什么`() {
+        val result = FeishuLink.parse("https://x.feishu.cn/wiki/wikcnNode123")
         assertTrue(result is FeishuLinkResult.Invalid)
-        val reason = (result as FeishuLinkResult.Invalid).reason
-        assertTrue(reason.contains("wiki"))
-        assertTrue(reason.contains("/base/"))
+        assertTrue((result as FeishuLinkResult.Invalid).reason.contains("table="))
+    }
+
+    @Test
+    fun `知识库链接里的 table 不像表 ID 就拒绝`() {
+        val wrong = FeishuLink.parse("https://x.feishu.cn/wiki/wikcnNode123?table=bascnWrong")
+        assertTrue(wrong is FeishuLinkResult.Invalid)
+        assertTrue((wrong as FeishuLinkResult.Invalid).reason.contains("tbl"))
+        val short = FeishuLink.parse("https://x.feishu.cn/wiki/wi?table=tblAAA222")
+        assertTrue(short is FeishuLinkResult.Invalid)
     }
 
     @Test

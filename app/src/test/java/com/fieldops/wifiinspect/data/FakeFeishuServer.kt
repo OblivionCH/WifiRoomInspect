@@ -65,6 +65,12 @@ internal class FakeFeishuServer {
     /** 非 200 时模拟 HTTP 层错误。 */
     var httpStatus = 200
 
+    /** 知识库节点表：node_token → (obj_token, obj_type)。 */
+    val wikiNodes = mutableMapOf<String, Pair<String, String>>()
+
+    /** 非空时知识库节点接口只返回这个错误码（不干扰 Bitable 接口）。 */
+    var wikiNodeError: Pair<Int, String>? = null
+
     private var seq = 0
 
     val baseUrl: String get() = "http://127.0.0.1:${socket.localPort}"
@@ -198,10 +204,30 @@ internal class FakeFeishuServer {
             request.path.endsWith("/records/search") -> search(request)
             request.path.endsWith("/records/batch_create") -> batchCreate(request)
             request.path.endsWith("/records/batch_update") -> batchUpdate(request)
+            request.path.endsWith("/spaces/get_node") -> wikiNode(request)
             else -> 200 to JSONObject()
                 .put("code", 1254004)
                 .put("msg", "unknown path ${request.method} ${request.path}")
         }
+    }
+
+    private fun wikiNode(request: Request): Pair<Int, JSONObject> {
+        wikiNodeError?.let { (code, msg) ->
+            return 200 to JSONObject().put("code", code).put("msg", msg)
+        }
+        val token = request.query.substringAfter("token=", "").substringBefore("&")
+        val hit = wikiNodes[token]
+            ?: return 200 to JSONObject().put("code", 131005).put("msg", "node not found")
+        return 200 to JSONObject().put("code", 0).put(
+            "data",
+            JSONObject().put(
+                "node",
+                JSONObject()
+                    .put("node_token", token)
+                    .put("obj_token", hit.first)
+                    .put("obj_type", hit.second)
+            )
+        )
     }
 
     private fun fieldsPage(request: Request): Pair<Int, JSONObject> {
