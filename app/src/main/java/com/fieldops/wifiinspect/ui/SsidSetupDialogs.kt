@@ -224,10 +224,11 @@ private fun EditTable(
         }
         Text(
             text = if (presetGroups.isEmpty()) {
-                "每行「楼层 / 分组」可直接手写；去学校列表「管理 → 预设」设好楼栋 / 楼层后，" +
-                    "这里还能点 ▾ 从预设里选。"
+                "每行最右列「楼层 / 分组」就是楼层信息录入处：可直接手写，也可" +
+                    "点右侧 ▾；去学校列表「管理 → 预设」设好楼栋 / 楼层后，▾ 里能直接选预设。"
             } else {
-                "每行「楼层 / 分组」可手写，也可点右侧 ▾ 从楼层预设里选（共 ${presetGroups.size} 个）。"
+                "每行最右列「楼层 / 分组」就是楼层信息录入处：可手写，也可点右侧 ▾ " +
+                    "从楼层预设里选（共 ${presetGroups.size} 个）。"
             },
             fontSize = 10.sp,
             lineHeight = 14.sp,
@@ -263,7 +264,7 @@ private fun EditTable(
                 "班级",
                 fontSize = 10.sp,
                 color = scheme.onSurfaceVariant,
-                modifier = Modifier.width(64.dp)
+                modifier = Modifier.width(56.dp)
             )
             Text(
                 "本班 WiFi（SSID）",
@@ -271,12 +272,12 @@ private fun EditTable(
                 color = scheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f)
             )
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(4.dp))
             Text(
                 "楼层 / 分组（▾ 预设 · × 清除）",
                 fontSize = 10.sp,
                 color = scheme.onSurfaceVariant,
-                modifier = Modifier.weight(0.95f)
+                modifier = Modifier.weight(1.05f)
             )
         }
         LazyColumn(
@@ -285,7 +286,7 @@ private fun EditTable(
         ) {
             items(items = classes, key = { it.id }) { room ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.width(64.dp)) {
+                    Column(Modifier.width(56.dp)) {
                         Text(
                             text = room.labelDisplay,
                             fontSize = 12.sp,
@@ -309,9 +310,9 @@ private fun EditTable(
                         onFocus = { focusRoomId = room.id },
                         modifier = Modifier.weight(1f)
                     )
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(4.dp))
                     Row(
-                        Modifier.weight(0.95f),
+                        Modifier.weight(1.05f),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         GroupField(
@@ -330,7 +331,7 @@ private fun EditTable(
                             // 已经保存过的立刻落盘，只清草稿不用再点「保存修改」
                             Box(
                                 Modifier
-                                    .size(24.dp)
+                                    .size(20.dp)
                                     .clip(CircleShape)
                                     .clickable {
                                         val hadSaved = !groupMap[room.id].isNullOrBlank()
@@ -353,7 +354,7 @@ private fun EditTable(
                                 )
                             }
                         } else {
-                            Spacer(Modifier.size(24.dp))
+                            Spacer(Modifier.size(20.dp))
                         }
                     }
                 }
@@ -891,7 +892,7 @@ private fun GroupField(
                 .weight(1f)
                 .clip(RoundedCornerShape(6.dp))
                 .background(scheme.surfaceVariant.copy(alpha = 0.55f))
-                .padding(horizontal = 6.dp, vertical = 8.dp)
+                .padding(horizontal = 5.dp, vertical = 8.dp)
         ) {
             BasicTextField(
                 value = value,
@@ -906,9 +907,9 @@ private fun GroupField(
                     Box {
                         if (value.isEmpty()) {
                             Text(
-                                text = "楼层 / 分组",
-                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                                color = scheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                text = "楼层/分组",
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                                color = scheme.onSurfaceVariant.copy(alpha = 0.7f),
                                 maxLines = 1
                             )
                         }
@@ -920,12 +921,12 @@ private fun GroupField(
         Box {
             Text(
                 text = "▾",
-                fontSize = 14.sp,
+                fontSize = 13.sp,
                 color = scheme.primary,
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
                     .clickable { expanded = true }
-                    .padding(horizontal = 4.dp, vertical = 6.dp)
+                    .padding(horizontal = 3.dp, vertical = 6.dp)
             )
             DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
                 if (options.isEmpty()) {

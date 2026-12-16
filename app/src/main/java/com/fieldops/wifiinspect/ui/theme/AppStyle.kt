@@ -35,6 +35,9 @@ internal object AppStyle {
     /** 顶部栏按钮 / 胶囊的统一高度。 */
     val BarControlHeight = 32.dp
 
+    /** 1.26.0：班级列表顶部三个动作（管理 / 导出 / 状态图）的小号胶囊高度。 */
+    val BarControlCompactHeight = 28.dp
+
     /** 卡片统一描边（浅色 18% / 深色 30%）。 */
     @Composable
     fun cardBorder(): BorderStroke = BorderStroke(1.dp, cardBorderColor())

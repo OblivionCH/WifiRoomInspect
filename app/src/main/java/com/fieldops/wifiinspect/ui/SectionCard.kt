@@ -35,6 +35,8 @@ import com.fieldops.wifiinspect.ui.theme.AppStyle
 internal fun SectionCard(
     title: String,
     modifier: Modifier = Modifier,
+    /** 1.26.0：挂在标题行上的修饰符（截图范围要对齐「网络测试」标题行起点）。 */
+    titleModifier: Modifier = Modifier,
     trailing: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
@@ -42,7 +44,7 @@ internal fun SectionCard(
 
     Column(modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+            Modifier.fillMaxWidth().then(titleModifier).padding(horizontal = 4.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             // 1.19.0：标题左侧加 3dp 主色竖条，三块卡片扫一眼就能定位分界。

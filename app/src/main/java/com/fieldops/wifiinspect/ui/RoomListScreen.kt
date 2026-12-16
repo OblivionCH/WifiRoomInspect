@@ -536,36 +536,53 @@ private fun ListHeader(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                // 标题位置给**校名**，不再是「班级巡检」四个字。
-                // App 名字在图标上已经有了，进到这一页之后用户最需要确认的是
-                // "我现在站在哪所学校里" —— 尤其两台设备跑同一所学校、
-                // 或者上午在附属中学下午在本部的时候。带上 ▾ 表示这里能点。
+                // 1.26.0：第一行 = 校名 ▾ + 版本号。版本号从日期行挪回学校信息行右侧，
+                // 和右边三个动作（管理 / 导出 / 状态图）同一行；校名用 fill = false，
+                // 名字短时版本号紧跟校名，名字太长时先截校名、不挤掉版本号。
                 Row(
-                    verticalAlignment = Alignment.Bottom,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .clickable(onClick = onOpenSchoolPicker)
-                        .padding(end = 4.dp)
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = state.school.ifBlank { "班级巡检" },
-                        color = scheme.onPrimary,
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    Text(
-                        text = "▾",
-                        color = scheme.onPrimary.copy(alpha = 0.85f),
-                        fontSize = 15.sp,
-                        modifier = Modifier.padding(start = 4.dp, bottom = 3.dp)
-                    )
+                    // 标题位置给**校名**，不再是「班级巡检」四个字。
+                    // App 名字在图标上已经有了，进到这一页之后用户最需要确认的是
+                    // "我现在站在哪所学校里" —— 尤其两台设备跑同一所学校、
+                    // 或者上午在附属中学下午在本部的时候。带上 ▾ 表示这里能点。
+                    Row(
+                        verticalAlignment = Alignment.Bottom,
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .clip(RoundedCornerShape(50))
+                            .clickable(onClick = onOpenSchoolPicker)
+                            .padding(end = 2.dp)
+                    ) {
+                        Text(
+                            text = state.school.ifBlank { "班级巡检" },
+                            color = scheme.onPrimary,
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Text(
+                            text = "▾",
+                            color = scheme.onPrimary.copy(alpha = 0.85f),
+                            fontSize = 15.sp,
+                            modifier = Modifier.padding(start = 4.dp, bottom = 3.dp)
+                        )
+                    }
+                    if (versionName.isNotEmpty()) {
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = "v$versionName",
+                            color = scheme.onPrimary.copy(alpha = 0.65f),
+                            fontSize = 10.sp,
+                            modifier = Modifier.padding(bottom = 3.dp)
+                        )
+                    }
                 }
                 Spacer(Modifier.height(4.dp))
-                // 日期胶囊 + 右侧的「小结」并排。小结放第二行是为了不挤校名的宽度 ——
-                // 第一行已经有 管理 / 导出 / 状态图 三个按钮
+                // 日期胶囊 + 右侧的「小结」并排
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
@@ -616,16 +633,6 @@ private fun ListHeader(
                     )
                 }
                 Spacer(Modifier.weight(1f))
-                // 版本号从校名旁挪到日期行右侧（1.19.0）：装到手机上最常见的疑问
-                // 是"这台机器上是哪个版本"，但不能再和校名抢宽度
-                if (versionName.isNotEmpty()) {
-                    Text(
-                        text = "v$versionName",
-                        color = scheme.onPrimary.copy(alpha = 0.6f),
-                        fontSize = 11.sp,
-                        modifier = Modifier.padding(end = 2.dp)
-                    )
-                }
                 // 巡检小结：一段可直接复制到工作群的文字，带"哪个班、什么问题、哪几个没做完"
                 TopBarText(
                     text = "小结",
@@ -634,25 +641,32 @@ private fun ListHeader(
                 )
                 }
             }
-            TopBarText(
+            // 1.26.0：管理 / 导出 / 状态图 统一成同一套小号半透明胶囊（无描边、
+            // 同高度 28dp、同字号 11sp），三个并排缩到一行；版本号已挪到左边学校信息行右侧
+            Spacer(Modifier.width(4.dp))
+            TopBarPill(
                 text = if (manageMode) "完成" else "管理",
-                onClick = onToggleManage
+                onClick = onToggleManage,
+                compact = true
             )
+            Spacer(Modifier.width(4.dp))
             // 导出 / 状态图：和学校列表、检查更新统一成「半透明底胶囊、无描边」，
             // 文案压到最短（导出 / 状态图）；标题是校名，宽度留给它
             TopBarPill(
                 text = if (state.busy) "处理中…" else "导出",
                 onClick = onExport,
-                enabled = !state.busy
+                enabled = !state.busy,
+                compact = true
             )
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(4.dp))
             // 状态图：这一周每个班绿/黄/白的一张图，直接发微信群汇报进度。
             // 和「导出」的区别是给谁看 —— 导出 zip 是留证和存档，
             // 状态图是给群里的人一眼看完"齐没齐、还差谁"
             TopBarPill(
                 text = "状态图",
                 onClick = onPostStatus,
-                enabled = !state.busy
+                enabled = !state.busy,
+                compact = true
             )
         }
 

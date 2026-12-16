@@ -13,7 +13,9 @@ import kotlin.math.roundToInt
  * 根坐标，画布和坐标天然对齐，不再需要换算。
  *
  * 锚定方式是「先定起点，再往下量」：
- * - 起点 = 网络测试卡片左上角（标题行在它下面，上方卡片改高改矮都不影响它）；
+ * - 起点 = 网络测试卡片左上角 + **标题行顶部**（1.26.0 起上边界单独取标题行顶部，
+ *   画面从「网络测试」这一行开始，不再带卡片外框上方那条留白 / 上一张卡片的尾巴；
+ *   上方卡片改高改矮仍不影响它）；
  * - 终点 = 结论框底边 + 8dp 留白，且不超过卡片底边（按钮不进图）。
  */
 internal object CaptureGeometry {
@@ -33,8 +35,9 @@ internal object CaptureGeometry {
     data class Crop(val left: Int, val top: Int, val width: Int, val height: Int)
 
     /**
-     * 起点取卡片左 / 上边，底边取「结论底边 + [bottomPadPx]」，
-     * 但不超出卡片底边；不合法的输入收成零高度 / 零宽度。
+     * 起点取卡片左 / 右边界和传入的顶部锚点 [cardTop]（1.26.0 起传「网络测试」
+     * 标题行顶部），底边取「结论底边 + [bottomPadPx]」，但不超出卡片底边；
+     * 不合法的输入收成零高度 / 零宽度。
      */
     fun frame(
         cardLeft: Float,

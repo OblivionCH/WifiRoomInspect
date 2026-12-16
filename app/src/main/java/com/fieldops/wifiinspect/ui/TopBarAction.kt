@@ -27,6 +27,9 @@ import com.fieldops.wifiinspect.ui.theme.AppStyle
  * 之前一页是「描边按钮 + 文字按钮」，另一页是「裸文字 + 文字按钮」，两页
  * 像两个 App。统一之后按钮数量没变，但视觉权重降下来了，不会再和校名抢注意力。
  * 保留文字不换纯图标 —— 现场戴手套 / 隔远看，图标认不出。
+ *
+ * 1.26.0：[compact] 小号版（高 28dp / 11sp / 内边距 8dp），给班级列表顶部
+ * 「管理 / 导出 / 状态图」三个并排动作统一用，腾出位置放版本号。
  */
 @Composable
 internal fun TopBarPill(
@@ -34,22 +37,23 @@ internal fun TopBarPill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    color: Color = MaterialTheme.colorScheme.onPrimary
+    color: Color = MaterialTheme.colorScheme.onPrimary,
+    compact: Boolean = false
 ) {
     val alpha = if (enabled) 0.16f else 0.08f
     Box(
         modifier = modifier
-            .height(AppStyle.BarControlHeight)
+            .height(if (compact) AppStyle.BarControlCompactHeight else AppStyle.BarControlHeight)
             .clip(AppStyle.PillShape)
             .background(color.copy(alpha = alpha))
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 11.dp),
+            .padding(horizontal = if (compact) 8.dp else 11.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = text,
             color = color.copy(alpha = if (enabled) 1f else 0.55f),
-            fontSize = 13.sp,
+            fontSize = if (compact) 11.sp else 13.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1
         )

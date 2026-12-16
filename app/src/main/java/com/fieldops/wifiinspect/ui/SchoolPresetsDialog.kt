@@ -63,7 +63,9 @@ internal fun SchoolPresetsDialog(
 ) {
     val scheme = MaterialTheme.colorScheme
     var draft by remember(initial) { mutableStateOf(initial) }
-    var activeBuilding by remember { mutableStateOf<String?>(null) }
+    // 1.26.0：打开就默认选中第一栋楼（且新加的楼自动选中）—— 否则「楼层 / 房间号」
+    // 录入区藏在「先点一栋楼」后面，用户会以为没有楼层录入的地方
+    var activeBuilding by remember(initial) { mutableStateOf(initial.buildings.firstOrNull()) }
     var buildingInput by remember { mutableStateOf("") }
     var prefixInput by remember { mutableStateOf("") }
     var floorInput by remember { mutableStateOf("") }
@@ -137,10 +139,22 @@ internal fun SchoolPresetsDialog(
                             buildingError = result.error
                         } else {
                             draft = draft.copy(buildings = result.items)
+                            // 新加的楼栋直接选中：下面立刻露出它的楼层录入
+                            activeBuilding = result.items.lastOrNull()
                             buildingInput = ""
                         }
                     }
                 )
+                if (active == null && draft.buildings.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "点上方任意一栋楼，下面就会出现「楼层 / 房间号」的录入位置" +
+                            "（可一键预设 1楼~5楼，也可手动逐个加）。",
+                        fontSize = 10.sp,
+                        lineHeight = 14.sp,
+                        color = scheme.primary
+                    )
+                }
 
                 Spacer(Modifier.height(14.dp))
                 if (active != null) {

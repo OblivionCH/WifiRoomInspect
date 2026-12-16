@@ -143,17 +143,21 @@ fun NetTestCard(
     // 截出来的图就整体往下偏。起点锚在卡片自己身上、底边只跟结论行走，上方「网络连接」
     // 卡片改高改矮都不影响这张图的范围。几何计算在 CaptureGeometry 里，有单测。
     var cardRect by remember { mutableStateOf<Rect?>(null) }
+    // 1.26.0：起点改锚在「网络测试」标题行顶部（不再从卡片外框顶边开始，避免图顶
+    // 多出一条上方留白 / 上一张卡片的尾巴）
+    var titleTop by remember { mutableStateOf<Float?>(null) }
     var conclusionBottom by remember { mutableStateOf<Float?>(null) }
     val bottomPadPx = with(LocalDensity.current) { 8.dp.toPx() }
-    val captureFrame = remember(cardRect, conclusionBottom, bottomPadPx) {
+    val captureFrame = remember(cardRect, conclusionBottom, titleTop, bottomPadPx) {
         val card = cardRect
         val bottom = conclusionBottom
-        if (card == null || bottom == null) {
+        val top = titleTop ?: card?.top
+        if (card == null || bottom == null || top == null) {
             null
         } else {
             CaptureGeometry.frame(
                 cardLeft = card.left,
-                cardTop = card.top,
+                cardTop = top,
                 cardRight = card.right,
                 cardBottom = card.bottom,
                 dataBottom = bottom,
@@ -200,8 +204,10 @@ fun NetTestCard(
 
     SectionCard(
         title = "网络测试",
-        // 起点锚在卡片自己身上（根布局坐标；和 view.draw 的画布同一坐标系）
+        // 左右 / 下边界锚在卡片外框（根布局坐标；和 view.draw 的画布同一坐标系），
+        // 上边界单独取标题行顶部 —— 截图从「网络测试」这一行开始
         modifier = modifier.onGloballyPositioned { cardRect = it.boundsInRoot() },
+        titleModifier = Modifier.onGloballyPositioned { titleTop = it.boundsInRoot().top },
         trailing = {
             // 学校 · 班级。日期不在这里 —— 下面「测试时间」已经是完整日期时间了，
             // 两处都写是重复。学校名放这一行是为了让归档截图自己说明「哪个学校」，
@@ -283,26 +289,33 @@ fun NetTestCard(
             Spacer(Modifier.height(4.dp))
             // 读不到名字就整行不画 —— 留一句「未读取网络名」既占地方，又会让
             // 归档图里多一行读不出信息的噪声。网络名有才显示
-            if (ssid != null) {
-                Text(
-                    text = "WLAN / $ssid",
-                    fontSize = 12.sp,
-                    color = scheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(Modifier.height(2.dp))
-            }
-            // 1.20.0：教室位置（设定的楼栋 / 楼层或路线分组）。放在数据区里、结论之上，
+            // 1.26.0：教室位置（设定的楼栋 / 楼层或路线分组）不再另起一行，
+            // 紧跟在 SSID 后面、中间留 10dp；仍在数据区里、结论之上，
             // 跟着卡片一起进行归档截图 —— 证明"这个班是在哪间教室测的"
-            if (!location.isNullOrBlank()) {
-                Text(
-                    text = "位置 / $location",
-                    fontSize = 12.sp,
-                    color = scheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+            val hasLocation = !location.isNullOrBlank()
+            if (ssid != null || hasLocation) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (ssid != null) {
+                        Text(
+                            text = "WLAN / $ssid",
+                            fontSize = 12.sp,
+                            color = scheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (hasLocation) {
+                        if (ssid != null) Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = "位置 / $location",
+                            fontSize = 12.sp,
+                            color = scheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                    }
+                }
                 Spacer(Modifier.height(2.dp))
             }
             // 测试时间取落盘的 testedAt，不是"现在几点" —— 截图可能是几天后
