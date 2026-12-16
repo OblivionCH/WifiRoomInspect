@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
@@ -52,6 +53,7 @@ import com.fieldops.wifiinspect.data.SchoolRules
 import com.fieldops.wifiinspect.data.SchoolStore
 import com.fieldops.wifiinspect.data.SchoolSummary
 import com.fieldops.wifiinspect.data.SchoolTemplate
+import com.fieldops.wifiinspect.ui.theme.AppStyle
 
 /**
  * 学校列表页：装上 App 的第一屏（也是唯一"不属于某所学校"的页面）。
@@ -206,8 +208,10 @@ fun SchoolListScreen(
             title = { Text("移除「${school.name}」？") },
             text = {
                 Text(
-                    "这所学校的班级清单、巡检记录和已归档的截图会一起移出 App。\n" +
-                        "文件不会被真正删除（挪到 schools/_trash 里），但界面上找不回来了。"
+                    text = "这所学校的班级清单、巡检记录和已归档的截图会一起移出 App。\n" +
+                        "文件不会被真正删除（挪到 schools/_trash 里），但界面上找不回来了。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    lineHeight = 20.sp
                 )
             },
             confirmButton = {
@@ -217,7 +221,7 @@ fun SchoolListScreen(
                         removeTarget = null
                     }
                 ) {
-                    Text("移除", color = MaterialTheme.colorScheme.error)
+                    Text("移除", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Medium)
                 }
             },
             dismissButton = {
@@ -251,62 +255,54 @@ private fun SchoolListHeader(
             .statusBarsPadding()
             .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 14.dp)
     ) {
-        Row(verticalAlignment = Alignment.Bottom) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text = "班级巡检",
                 color = scheme.onPrimary,
                 fontSize = 24.sp,
                 fontWeight = FontWeight.Bold
             )
-            if (versionName.isNotEmpty()) {
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = "v$versionName",
-                    color = scheme.onPrimary.copy(alpha = 0.6f),
-                    fontSize = 11.sp,
-                    modifier = Modifier.padding(bottom = 4.dp)
-                )
-            }
             Spacer(Modifier.weight(1f))
-            // 应用内在线升级入口（1.17.0）：检查中/下载中置灰，避免重复触发；
-            // 结果（已是最新 / 新版本 / 失败原因）由 AppRoot 的升级弹窗统一展示
-            Text(
+            // 1.19.0：和班级列表顶部同一套按钮样式 —— 检查更新用半透明胶囊，
+            // 管理保持白字；检查中/下载中置灰避免重复触发，结果由 AppRoot 的升级弹窗展示
+            TopBarPill(
                 text = when (updateState.stage) {
                     UpdateStage.CHECKING -> "检查中…"
                     UpdateStage.DOWNLOADING -> "下载中…"
                     else -> "检查更新"
                 },
-                color = scheme.onPrimary.copy(alpha = if (updateState.busy) 0.5f else 0.9f),
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .clickable(enabled = !updateState.busy, onClick = onCheckUpdate)
-                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                onClick = onCheckUpdate,
+                enabled = !updateState.busy
             )
             if (canManage) {
-                Text(
+                Spacer(Modifier.width(4.dp))
+                TopBarText(
                     text = if (manageMode) "完成" else "管理",
-                    color = scheme.onPrimary,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .clickable(onClick = onToggleManage)
-                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                    onClick = onToggleManage
                 )
             }
         }
         Spacer(Modifier.height(4.dp))
-        Text(
-            text = if (manageMode) {
-                "点卡片改名，点「预设」设楼栋 / 前缀，点 × 移除"
-            } else {
-                "选择学校，或添加一所新学校"
-            },
-            color = scheme.onPrimary.copy(alpha = 0.8f),
-            fontSize = 12.sp
-        )
+        // 版本号从标题旁挪到副标题行右侧，把标题宽度让出来
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = if (manageMode) {
+                    "点卡片改名，点「预设」设楼栋 / 前缀，点 × 移除"
+                } else {
+                    "选择学校，或添加一所新学校"
+                },
+                color = scheme.onPrimary.copy(alpha = 0.8f),
+                fontSize = 12.sp,
+                modifier = Modifier.weight(1f)
+            )
+            if (versionName.isNotEmpty()) {
+                Text(
+                    text = "v$versionName",
+                    color = scheme.onPrimary.copy(alpha = 0.6f),
+                    fontSize = 11.sp
+                )
+            }
+        }
     }
 }
 
@@ -322,13 +318,29 @@ private fun SchoolCard(
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(AppStyle.CardShape)
             .background(scheme.surface)
-            .border(1.dp, scheme.outlineVariant, RoundedCornerShape(14.dp))
+            .border(AppStyle.cardBorder(), AppStyle.CardShape)
             .clickable(onClick = onClick)
-            .padding(start = 14.dp, end = 6.dp, top = 13.dp, bottom = 13.dp),
+            .padding(start = 12.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        // 校名首字头像（1.19.0）：两所学校名字前几个字常常一样，首字 + 主色浅底更好区分
+        Box(
+            Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(scheme.primaryContainer),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = summary.entry.name.trim().take(1).ifEmpty { "校" },
+                color = scheme.onPrimaryContainer,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+        Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 text = summary.entry.name,
@@ -475,12 +487,12 @@ private fun TemplateRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(AppStyle.TileShape)
             .background(if (selected) scheme.primary.copy(alpha = 0.10f) else scheme.surfaceVariant.copy(alpha = 0.4f))
             .border(
                 width = if (selected) 1.5.dp else 1.dp,
-                color = if (selected) scheme.primary else scheme.outlineVariant,
-                shape = RoundedCornerShape(10.dp)
+                color = if (selected) scheme.primary else AppStyle.cardBorderColor(),
+                shape = AppStyle.TileShape
             )
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 8.dp),

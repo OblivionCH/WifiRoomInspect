@@ -127,6 +127,10 @@ fun RoomDetailScreen(
     /** 详情页「手动设置」保存单个班的 SSID 与楼层分组（1.15.0）。 */
     onSaveRoomMeta: (String, String) -> Unit,
     onConnectWifi: () -> Unit,
+    /** 取消正在进行的 WiFi 连接（1.19.0，「正在连接…」旁的取消入口）。 */
+    onCancelConnect: () -> Unit,
+    /** 放掉 App 自己的 specifier 连接，交给用户去系统列表手动选网（1.19.0）。 */
+    onReleaseWifi: () -> Unit,
     onArchive: (Uri) -> Unit,
     onCaptureNet: (Bitmap) -> Unit,
     onDeleteShot: (ShotRecord) -> Unit,
@@ -266,6 +270,9 @@ fun RoomDetailScreen(
      * 或者一键连接失败（目标不在范围 / 用户在系统框里取消了）时才需要它。
      */
     val openSystemWifiList: () -> Unit = {
+        // 1.19.0：去系统列表手动选网前先放掉 App 自己的 specifier 连接/请求 ——
+        // 挂着它时系统列表里点别的网络会被压住（点了没反应）
+        onReleaseWifi()
         val panel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             runCatching { context.startActivity(Intent(Settings.Panel.ACTION_WIFI).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess
         } else {
@@ -343,6 +350,7 @@ fun RoomDetailScreen(
                     autoInspect = autoInspect,
                     onAutoInspectChange = onSetAutoInspect,
                     onConnectWifi = requestConnect,
+                    onCancelConnect = onCancelConnect,
                     onOpenSystemWifi = openSystemWifiList,
                     onOpenTestApp = openTestApp,
                     onChangeApp = { showAppPicker = true },
@@ -393,6 +401,8 @@ fun RoomDetailScreen(
                     // 回填新的坐标 —— 否则卡片只露一半时会截到错的内容
                     beforeCapture = {
                         listState.animateScrollToItem(NET_TEST_ITEM_INDEX)
+                        // 三帧：滚动落定 → 布局回填 boundsInRoot → 状态传到截图范围
+                        withFrameNanos { }
                         withFrameNanos { }
                         withFrameNanos { }
                     }
@@ -584,6 +594,7 @@ private fun NetworkCard(
     autoInspect: Boolean,
     onAutoInspectChange: (Boolean) -> Unit,
     onConnectWifi: () -> Unit,
+    onCancelConnect: () -> Unit,
     onOpenSystemWifi: () -> Unit,
     onOpenTestApp: () -> Unit,
     onChangeApp: () -> Unit,
@@ -704,8 +715,11 @@ private fun NetworkCard(
                         text = "正在连接「${wifiConnectingSsid ?: ""}」… 系统弹框里点「连接」",
                         fontSize = 12.sp,
                         color = scheme.primary,
-                        maxLines = 2
+                        maxLines = 2,
+                        modifier = Modifier.weight(1f)
                     )
+                    // 1.19.0：以前这一段只有转圈没有出口，系统框被吞掉时点哪儿都没反应
+                    LinkAction(text = "取消", onClick = onCancelConnect)
                 }
             }
 

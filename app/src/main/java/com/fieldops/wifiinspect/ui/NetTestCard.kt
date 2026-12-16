@@ -47,7 +47,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -67,7 +67,6 @@ import com.fieldops.wifiinspect.data.TermWeek
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
-import kotlin.math.roundToInt
 
 /**
  * 网络测试卡片。
@@ -131,27 +130,34 @@ fun NetTestCard(
     val scope = rememberCoroutineScope()
     val view = LocalView.current
 
-    // 截图范围 = 卡片左上角 → 数据区底部，也就是「标题行（含班级·日期）+ 指标 +
-    // 大数字 + 结论」，**不含下面那排按钮**。
-    // 以前直接把整块 SectionCard 的范围拿去裁，按钮在里面，归档图里就带着
-    // 「重试 / 截图归档」，发给别人像张没截干净的屏。
-    // 两个范围都跟着布局走，滚动、旋转、字体缩放都会自动更新。
+    // 截图范围 = 卡片起点（左上角）→ 结论行底边再往下 8dp，也就是「标题行（含班级·日期）+
+    // 指标 + 大数字 + 结论」，**不含下面那排按钮**。
+    // 1.19.0：坐标改用 boundsInRoot（和 view.draw 的画布同一坐标系），不再做窗口坐标
+    // 换算 —— 之前 boundsInWindow 与 getLocationInWindow 一旦差一个状态栏 / 窗口偏移，
+    // 截出来的图就整体往下偏。起点锚在卡片自己身上、底边只跟结论行走，上方「网络连接」
+    // 卡片改高改矮都不影响这张图的范围。几何计算在 CaptureGeometry 里，有单测。
     var cardRect by remember { mutableStateOf<Rect?>(null) }
-    var dataRect by remember { mutableStateOf<Rect?>(null) }
+    var conclusionBottom by remember { mutableStateOf<Float?>(null) }
     val bottomPadPx = with(LocalDensity.current) { 8.dp.toPx() }
-    val captureRect = remember(cardRect, dataRect, bottomPadPx) {
+    val captureFrame = remember(cardRect, conclusionBottom, bottomPadPx) {
         val card = cardRect
-        val data = dataRect
-        if (card == null || data == null) {
-            card
+        val bottom = conclusionBottom
+        if (card == null || bottom == null) {
+            null
         } else {
-            // 底部多留 8dp，否则结论那行会紧贴图片下边缘
-            Rect(card.left, card.top, card.right, minOf(data.bottom + bottomPadPx, card.bottom))
+            CaptureGeometry.frame(
+                cardLeft = card.left,
+                cardTop = card.top,
+                cardRight = card.right,
+                cardBottom = card.bottom,
+                dataBottom = bottom,
+                bottomPadPx = bottomPadPx
+            )
         }
     }
 
-    // 自动归档时滚动 / 布局变化会让 captureRect 更新，协程里要读最新的那份
-    val latestCaptureRect by rememberUpdatedState(captureRect)
+    // 自动归档时滚动 / 布局变化会让 captureFrame 更新，协程里要读最新的那份
+    val latestCaptureFrame by rememberUpdatedState(captureFrame)
 
     // 自动归档（1.14.0）：进班自动测速完成后，ViewModel 把请求挂过来，这里走和
     // 手动点「截图归档」完全相同的截法，截完（或失败）立刻清掉请求，保证只截一次
@@ -160,7 +166,7 @@ fun NetTestCard(
         // 表盘收起动画 220ms + 布局稳定，等一会儿再量坐标，否则可能截到半截表盘
         delay(350)
         beforeCapture()
-        val bitmap = captureRegion(view, latestCaptureRect)
+        val bitmap = captureRegion(view, latestCaptureFrame)
         onAutoArchiveHandled()
         if (bitmap != null) onCapture(bitmap) else onCaptureFailed()
     }
@@ -188,7 +194,8 @@ fun NetTestCard(
 
     SectionCard(
         title = "网络测试",
-        modifier = modifier.onGloballyPositioned { cardRect = it.boundsInWindow() },
+        // 起点锚在卡片自己身上（根布局坐标；和 view.draw 的画布同一坐标系）
+        modifier = modifier.onGloballyPositioned { cardRect = it.boundsInRoot() },
         trailing = {
             // 学校 · 班级。日期不在这里 —— 下面「测试时间」已经是完整日期时间了，
             // 两处都写是重复。学校名放这一行是为了让归档截图自己说明「哪个学校」，
@@ -308,7 +315,8 @@ fun NetTestCard(
         Box(
             Modifier
                 .fillMaxWidth()
-                .onGloballyPositioned { dataRect = it.boundsInWindow() },
+                // 只记结论行的底边：截图下边界 = 它 + 8dp，跟上方任何卡片的高度无关
+                .onGloballyPositioned { conclusionBottom = it.boundsInRoot().bottom },
             contentAlignment = Alignment.Center
         ) {
             when {
@@ -430,7 +438,7 @@ fun NetTestCard(
                         scope.launch {
                             // 先把卡片滚进可视区再截，否则可能截到半截
                             beforeCapture()
-                            val bitmap = captureRegion(view, captureRect)
+                            val bitmap = captureRegion(view, captureFrame)
                             if (bitmap != null) onCapture(bitmap) else onCaptureFailed()
                         }
                     },
@@ -606,49 +614,28 @@ private fun gaugeMax(value: Double): Double = when {
 }
 
 /**
- * 只把 [rect] 圈出来的那一块画成 Bitmap。
+ * 只把 [frame] 圈出来的那一块画成 Bitmap。
  *
- * 两步走：先把整个 View 画进一张大图（[View.draw] 不需要任何授权，
- * 也不受各家 ROM 的截屏限制），再按坐标裁。坐标要减去 View 自己在
- * 窗口里的偏移 —— [boundsInWindow] 给的是窗口坐标，而 [View.draw]
- * 的绘图原点是这个 View 的左上角，两者差一个状态栏 / 导航栏的高度，
- * 不换算的话裁出来会整体偏上。
+ * 1.19.0：坐标是**根布局局部坐标**（`boundsInRoot`），和 `view.draw(Canvas)` 的
+ * 画布原点完全一致，不再需要 `getLocationInWindow` 换算 —— 之前窗口坐标和画布
+ * 坐标之间差一个状态栏偏移时，裁出来的图就会整体往下偏。
  *
- * 调用方负责在此之前把卡片滚进可视区：卡片只露出一部分时，算出来的
- * top 会是负数，被夹到 0 之后截到的是错的内容，而且不报错。
+ * 调用方负责在此之前把卡片滚进可视区，并等布局稳定；[CaptureGeometry.crop]
+ * 会再校验一次是否完整落在 View 里，越界返回 null（不截半张错图）。
  */
-private fun captureRegion(view: View, rect: Rect?): Bitmap? = runCatching {
+private fun captureRegion(
+    view: View,
+    frame: CaptureGeometry.Frame?
+): Bitmap? = runCatching {
+    if (frame == null) return@runCatching null
     val w = view.width
     val h = view.height
-    if (w <= 0 || h <= 0) return@runCatching null
-    if (rect == null || rect.width <= 0f || rect.height <= 0f) return@runCatching null
-
-    val location = IntArray(2)
-    view.getLocationInWindow(location)
-
-    // 先换成 View 局部坐标再做判断。rect 是窗口坐标，h 是 View 高度，
-    // 两者直接比在 View 不贴窗口顶部（状态栏偏移）时会误判
-    val localLeft = rect.left - location[0]
-    val localTop = rect.top - location[1]
-    val localRight = rect.right - location[0]
-    val localBottom = rect.bottom - location[1]
-
-    // 卡片没有完整落在可视区里就放弃，宁可让用户滚一下，也不截一张错图
-    if (localTop < 0f || localBottom > h.toFloat() || localLeft < 0f || localRight > w.toFloat()) {
-        return@runCatching null
-    }
+    val crop = CaptureGeometry.crop(frame, w, h) ?: return@runCatching null
 
     val full = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
     view.draw(android.graphics.Canvas(full))
 
-    val left = localLeft.roundToInt().coerceIn(0, w - 1)
-    val top = localTop.roundToInt().coerceIn(0, h - 1)
-    val cropW = rect.width.roundToInt().coerceAtMost(w - left)
-    val cropH = rect.height.roundToInt().coerceAtMost(h - top)
-    if (cropW <= 0 || cropH <= 0) return@runCatching null
-
-    val cropped = Bitmap.createBitmap(full, left, top, cropW, cropH)
     // 不 recycle(full)：createBitmap 的裁剪结果在某些实现下会和源图共享像素，
     // 提前回收会让后面的 PNG 压缩读到已释放的内存。10MB 交给 GC 就行
-    cropped
+    Bitmap.createBitmap(full, crop.left, crop.top, crop.width, crop.height)
 }.getOrNull()

@@ -106,7 +106,7 @@ fun UpdateDialogs(
                 Column {
                     Text(
                         text = "当前版本 v${state.localVersionName.ifEmpty { "?" }} 已经是最新，不用升级。",
-                        fontSize = 14.sp
+                        style = MaterialTheme.typography.bodyMedium
                     )
                     val latestName = release?.versionName.orEmpty()
                     if (latestName.isNotEmpty()) {
@@ -142,14 +142,16 @@ fun UpdateDialogs(
                         }
                         Text(
                             text = "当前版本 v$current$sizeText",
-                            fontSize = 13.sp,
+                            style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         if (release.notes.isNotBlank()) {
                             Spacer(Modifier.height(10.dp))
+                            // 1.19.0：更新说明统一 14sp / 行高 20sp，长文滚动区不变
                             Text(
                                 text = release.notes,
-                                fontSize = 13.sp,
+                                style = MaterialTheme.typography.bodyMedium,
+                                lineHeight = 20.sp,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(max = 180.dp)
@@ -217,7 +219,7 @@ fun UpdateDialogs(
                     Column {
                         Text(
                             text = "v${release.versionName} 已下载并通过校验，点「安装」交给系统安装器。",
-                            fontSize = 14.sp
+                            style = MaterialTheme.typography.bodyMedium
                         )
                         if (hint != null) {
                             Spacer(Modifier.height(8.dp))
@@ -259,7 +261,7 @@ fun UpdateDialogs(
                 Column {
                     Text(
                         text = state.message?.takeIf { it.isNotBlank() } ?: UpdateError.FALLBACK,
-                        fontSize = 14.sp
+                        style = MaterialTheme.typography.bodyMedium
                     )
                     if (release != null) {
                         Spacer(Modifier.height(6.dp))
@@ -358,7 +360,7 @@ private fun UpdateSourceDialog(
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     modifier = Modifier.fillMaxWidth()
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(10.dp))
                 OutlinedTextField(
                     value = mirror,
                     onValueChange = {
@@ -385,10 +387,11 @@ private fun UpdateSourceDialog(
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = "清单是一个 JSON 文件，至少要有 versionCode、versionName、apkUrl；" +
-                        "可选 size（字节）、sha256（校验用）、notes（更新说明）。" +
+                    text = "清单是一个 JSON 文件，至少要有 versionCode、versionName、apkUrl；\n" +
+                        "可选 size（字节）、sha256（校验用）、notes（更新说明）。\n" +
                         "安装包下载都会再核对 size / sha256，镜像传坏了不会装。",
                     fontSize = 12.sp,
+                    lineHeight = 18.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 if (saveError != null) {

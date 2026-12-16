@@ -6,9 +6,13 @@ import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -44,7 +48,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -84,6 +87,7 @@ import com.fieldops.wifiinspect.data.RoomGroups
 import com.fieldops.wifiinspect.data.RoomInfo
 import com.fieldops.wifiinspect.data.RoomRecord
 import com.fieldops.wifiinspect.data.WeeklySummary
+import com.fieldops.wifiinspect.ui.theme.AppStyle
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -321,7 +325,11 @@ fun RoomListScreen(
             onDismissRequest = { deleteTarget = null },
             title = { Text("移除 ${room.fullName}？") },
             text = {
-                Text("只从清单里去掉，已经归档的截图和记录不会被删除。")
+                Text(
+                    text = "只从清单里去掉，已经归档的截图和记录不会被删除。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    lineHeight = 20.sp
+                )
             },
             confirmButton = {
                 TextButton(
@@ -330,7 +338,7 @@ fun RoomListScreen(
                         deleteTarget = null
                     }
                 ) {
-                    Text("移除", color = MaterialTheme.colorScheme.error)
+                    Text("移除", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Medium)
                 }
             },
             dismissButton = {
@@ -448,17 +456,6 @@ private fun ListHeader(
                         fontSize = 15.sp,
                         modifier = Modifier.padding(start = 4.dp, bottom = 3.dp)
                     )
-                    // 版本号挂在标题右边。装到手机上之后最常见的疑问就是
-                    // "这台机器上是哪个版本"，藏进设置页等于没有
-                    if (versionName.isNotEmpty()) {
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = "v$versionName",
-                            color = scheme.onPrimary.copy(alpha = 0.6f),
-                            fontSize = 11.sp,
-                            modifier = Modifier.padding(bottom = 4.dp)
-                        )
-                    }
                 }
                 Spacer(Modifier.height(4.dp))
                 // 日期胶囊 + 右侧的「小结」并排。小结放第二行是为了不挤校名的宽度 ——
@@ -513,51 +510,44 @@ private fun ListHeader(
                     )
                 }
                 Spacer(Modifier.weight(1f))
+                // 版本号从校名旁挪到日期行右侧（1.19.0）：装到手机上最常见的疑问
+                // 是"这台机器上是哪个版本"，但不能再和校名抢宽度
+                if (versionName.isNotEmpty()) {
+                    Text(
+                        text = "v$versionName",
+                        color = scheme.onPrimary.copy(alpha = 0.6f),
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(end = 2.dp)
+                    )
+                }
                 // 巡检小结：一段可直接复制到工作群的文字，带"哪个班、什么问题、哪几个没做完"
-                TextButton(
+                TopBarText(
+                    text = "小结",
                     onClick = onSummary,
-                    enabled = !state.busy,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                ) {
-                    Text("小结", color = scheme.onPrimary, fontSize = 12.sp)
-                }
-                }
-            }
-            TextButton(
-                onClick = onToggleManage,
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-            ) {
-                Text(
-                    text = if (manageMode) "完成" else "管理",
-                    color = scheme.onPrimary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium
+                    enabled = !state.busy
                 )
+                }
             }
-            // 两个都是"往外发东西"，并排放。文案压到最短（导出 / 状态图）——
-            // 标题现在是校名，宽度得留给它，长校名靠省略号
-            OutlinedButton(
+            TopBarText(
+                text = if (manageMode) "完成" else "管理",
+                onClick = onToggleManage
+            )
+            // 导出 / 状态图：和学校列表、检查更新统一成「半透明底胶囊、无描边」，
+            // 文案压到最短（导出 / 状态图）；标题是校名，宽度留给它
+            TopBarPill(
+                text = if (state.busy) "处理中…" else "导出",
                 onClick = onExport,
-                enabled = !state.busy,
-                contentPadding = PaddingValues(horizontal = 10.dp),
-                border = BorderStroke(1.dp, scheme.onPrimary.copy(alpha = 0.7f)),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = scheme.onPrimary)
-            ) {
-                Text(if (state.busy) "处理中…" else "导出", fontSize = 13.sp)
-            }
+                enabled = !state.busy
+            )
             Spacer(Modifier.width(6.dp))
             // 状态图：这一周每个班绿/黄/白的一张图，直接发微信群汇报进度。
             // 和「导出」的区别是给谁看 —— 导出 zip 是留证和存档，
             // 状态图是给群里的人一眼看完"齐没齐、还差谁"
-            OutlinedButton(
+            TopBarPill(
+                text = "状态图",
                 onClick = onPostStatus,
-                enabled = !state.busy,
-                contentPadding = PaddingValues(horizontal = 10.dp),
-                border = BorderStroke(1.dp, scheme.onPrimary.copy(alpha = 0.7f)),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = scheme.onPrimary)
-            ) {
-                Text("状态图", fontSize = 13.sp)
-            }
+                enabled = !state.busy
+            )
         }
 
         // 历史周横幅。整条都能点 —— 只读态下最容易迷路的是"我怎么回去"，
@@ -1372,9 +1362,11 @@ private fun ClassTile(
 
     // 配色和状态图共用一份（TileLabeling.kt），改配色不会只改一处
     val colors = tileColors(verdict)
-    val container = colors.container
-    val contentColor = colors.content
-    val borderColor = colors.border
+    // 1.19.0：状态变了颜色 180ms 过渡，让人明确看到「测完归档，格子变绿」；
+    // 不改布局、尺寸、文字，也不影响状态图（状态图用 tileColors 原色）
+    val container by animateColorAsState(colors.container, tween(180), label = "tileContainer")
+    val contentColor by animateColorAsState(colors.content, tween(180), label = "tileContent")
+    val borderColor by animateColorAsState(colors.border, tween(180), label = "tileBorder")
 
     // 副标题优先显示这个班的 WiFi 名 —— 站在教室门口就能核对"我连的是不是这个班"，
     // 不用点进去才知道。有异常时让位给异常文字（格子只有一行十号字）。
@@ -1440,24 +1432,29 @@ private fun ClassTile(
             )
         }
 
-        // 已完成的小勾，和管理模式的 × 抢同一个角，管理模式时让位
-        if (done && !manageMode) {
-            Box(
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(4.dp)
-                    .size(12.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                CheckIcon(scheme.primary)
-            }
+        // 已完成的小勾，和管理模式的 × 抢同一个角，管理模式时让位。
+        // 1.19.0：出现 / 消失 120ms 缩放淡入，确认感更明确
+        AnimatedVisibility(
+            visible = done && !manageMode,
+            enter = fadeIn(tween(120)) + scaleIn(tween(120), initialScale = 0.6f),
+            exit = fadeOut(tween(100)),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(4.dp)
+                .size(12.dp)
+        ) {
+            CheckIcon(scheme.primary)
         }
 
-        if (manageMode) {
+        AnimatedVisibility(
+            visible = manageMode,
+            enter = fadeIn(tween(120)),
+            exit = fadeOut(tween(100)),
+            modifier = Modifier.align(Alignment.TopEnd)
+        ) {
             // 视觉上 18dp，实际触控区撑到 40dp —— 18dp 远低于最小触控尺寸
             Box(
                 Modifier
-                    .align(Alignment.TopEnd)
                     .size(40.dp)
                     .clickable { onDelete() },
                 contentAlignment = Alignment.TopEnd
@@ -1578,12 +1575,21 @@ private fun WeeklySummaryDialog(text: String, onDismiss: () -> Unit) {
                     .heightIn(max = 360.dp)
                     .verticalScroll(rememberScrollState())
             ) {
-                SelectionContainer {
-                    Text(
-                        text = text,
-                        style = MaterialTheme.typography.bodySmall,
-                        lineHeight = 20.sp
-                    )
+                // 1.19.0：可复制的文字块套一层浅底圆角，看起来就是「一段能选的字」
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(AppStyle.InsetShape)
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                        .padding(12.dp)
+                ) {
+                    SelectionContainer {
+                        Text(
+                            text = text,
+                            style = MaterialTheme.typography.bodyMedium,
+                            lineHeight = 20.sp
+                        )
+                    }
                 }
             }
         },

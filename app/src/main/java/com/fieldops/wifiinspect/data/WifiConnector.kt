@@ -29,6 +29,10 @@ import java.io.IOException
  * 关键一点：这条连接建立后，**系统默认路由不会自动切过去**。所有要走这条链路
  * 的流量必须显式绑定到返回的 [Network] 上（见 [NetProbe.run] 的 network 参数），
  * 否则测的其实是原来那个网络。
+ *
+ * 1.19.0 起额外保证一件事：**失败 / 掉线 / 被取消的请求一定释放干净**。
+ * 只要 App 还挂着 `WifiNetworkSpecifier` 请求（回调没反注册），系统 WiFi 列表里
+ * 用户点其他网络就可能被这条请求压住 —— 现场看到的是"点了没反应"。
  */
 class WifiConnector(context: Context) {
 
@@ -46,6 +50,12 @@ class WifiConnector(context: Context) {
 
     /** 当前由本 App 建立的连接的 SSID。 */
     fun connectedSsid(): String? = activeSsid
+
+    /**
+     * 是否有一条 specifier 请求正挂着（已发起、还没落定成 onAvailable / onUnavailable）。
+     * 给 ViewModel 自愈用：UI 的 `wifiConnecting` 和真实状态对不上时好清掉。
+     */
+    fun isConnecting(): Boolean = activeCallback != null && activeSsid == null
 
     /**
      * 申请连接到 [ssid]。
@@ -87,29 +97,33 @@ class WifiConnector(context: Context) {
             override fun onUnavailable() {
                 if (settled) return
                 settled = true
-                activeNetwork = null
-                activeSsid = null
+                // 1.19.0：失败就释放请求、清掉 activeCallback。以前只回结果，请求/回调
+                // 还挂在 ConnectivityManager 上，会压住用户手动选别的网络
+                release(manager, this)
                 main.post {
                     onResult(Result.failure(IOException("没连上「$ssid」，可能不在范围内或被取消")))
                 }
             }
 
             override fun onLost(network: Network) {
-                // 别在 onLost 改 settled —— 连上之后还会丢，那时 settled 已经是 true，
-                // 这里只需要把"当前连接"标记清掉
+                // 连上之后网络也会掉（出范围 / 用户手动切走）：只清掉当前连接标记，
+                // 并把这条已经没用的 specifier 请求释放掉，别占着系统的 WiFi 选择
                 if (activeNetwork == network) {
                     activeNetwork = null
                     activeSsid = null
                 }
+                release(manager, this)
             }
         }
         activeCallback = cb
+        activeNetwork = null
+        activeSsid = null
 
         try {
             // 30 秒：系统确认框可能停留一会儿，太短会在用户点确认前就放弃
             manager.requestNetwork(request, cb, CONNECT_TIMEOUT_MS)
         } catch (e: SecurityException) {
-            activeCallback = null
+            release(manager, cb)
             // 13+ 是缺「附近的设备」，13 以下是缺定位 —— 提示要说对，否则用户
             // 去权限页找不到该开哪个
             val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -119,20 +133,34 @@ class WifiConnector(context: Context) {
             }
             onResult(Result.failure(IOException(hint)))
         } catch (e: Exception) {
-            activeCallback = null
+            release(manager, cb)
             onResult(Result.failure(IOException("连接失败：${e.message}")))
         }
     }
 
-    /** 断开并释放。离开页面或 ViewModel 销毁时调。 */
+    /**
+     * 断开并释放。离开页面、换班、或要把选网交回用户手动时调。
+     *
+     * 只反注册当前 [activeCallback] 那一条；已经在回调里被 [release] 掉、
+     * 或超时被系统释放过的再解一次会抛 IllegalArgumentException，runCatching 吞掉。
+     */
     fun disconnect() {
-        activeCallback?.let { cb ->
-            // 带超时的 requestNetwork 到点会自己解绑，再解一次会抛 IllegalArgumentException
-            runCatching { cm?.unregisterNetworkCallback(cb) }
-        }
+        val cb = activeCallback
         activeCallback = null
         activeNetwork = null
         activeSsid = null
+        if (cb != null) {
+            runCatching { cm?.unregisterNetworkCallback(cb) }
+        }
+    }
+
+    /** 只有还是「当前这条请求」时才清状态 + 反注册，迟到的旧回调不会干扰新请求。 */
+    private fun release(manager: ConnectivityManager, cb: ConnectivityManager.NetworkCallback) {
+        if (activeCallback !== cb) return
+        activeCallback = null
+        activeNetwork = null
+        activeSsid = null
+        runCatching { manager.unregisterNetworkCallback(cb) }
     }
 
     private companion object {

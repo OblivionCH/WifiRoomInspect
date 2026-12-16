@@ -363,6 +363,8 @@ private fun SchoolApp(
             onRememberSsid = { vm.rememberCurrentSsid(selectedRoom) },
             onSaveRoomMeta = { ssid, group -> vm.saveRoomMeta(selectedRoom, ssid, group) },
             onConnectWifi = { vm.connectRoomWifi(selectedRoom) },
+            onCancelConnect = vm::cancelWifiConnect,
+            onReleaseWifi = vm::releaseWifiConnection,
             onArchive = { uri -> vm.archiveFromPicker(selectedRoom, uri) },
             onCaptureNet = { bitmap -> vm.archiveNetBitmap(selectedRoom, bitmap) },
             onDeleteShot = { shot -> vm.deleteShot(selectedRoom, shot) },

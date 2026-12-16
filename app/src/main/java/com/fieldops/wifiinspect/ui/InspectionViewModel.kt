@@ -310,6 +310,15 @@ class InspectionViewModel(
     private var lastOpenedRoomId: String? = null
 
     /**
+     * 连接尝试的代数（1.19.0）。
+     *
+     * 点一次「连接本班 WiFi」/ 取消 / 放掉连接都会 +1；回调里先比对这个值，
+     * 旧请求迟到的结果不会覆盖新一次尝试的状态（比如旧请求的 onUnavailable
+     * 把新请求的 wifiConnecting 清掉，或者旧请求的「已连上」盖掉新提示）。
+     */
+    private var connectAttempt = 0
+
+    /**
      * 这一次进班已经触发过自动测速 / 自动归档的班级 id。
      * `onRoomOpened` 和连接回调可能先后走到 [maybeAutoInspect]，靠它保证同一个班只动手一次。
      */
@@ -1157,21 +1166,61 @@ class InspectionViewModel(
             _state.update {
                 it.copy(wifi = mergeWifi(wifi), linkedSsid = wifiConnector.connectedSsid())
             }
+            // 自愈（1.19.0）：UI 上的「正在连接」和连接器真实状态对不上（回调丢了 /
+            // 超时没清）就先清掉 —— 否则进班后点「连接本班 WiFi」会被旧标志吞掉，
+            // 表现为点击毫无反应
+            val before = _state.value
+            if (before.wifiConnecting && !wifiConnector.isConnecting()) {
+                _state.update { it.copy(wifiConnecting = false, wifiConnectingSsid = null) }
+            }
             val now = _state.value
+            val expected = now.ssidOf(room)
+            val linked = wifiConnector.connectedSsid()
             val decision = AutoWifiPolicy.decide(
                 enabled = now.autoConnectWifi,
                 supported = wifiConnector.isSupported,
                 currentWeek = now.isCurrentWeek,
-                connecting = now.wifiConnecting,
-                expectedSsid = now.ssidOf(room),
-                currentSsid = now.wifi.ssid
+                connecting = now.wifiConnecting || wifiConnector.isConnecting(),
+                expectedSsid = expected,
+                currentSsid = now.wifi.ssid,
+                appLinkedSsid = linked
             )
-            if (decision == AutoWifiPolicy.Decision.CONNECT &&
-                WifiStateHelper.hasNearbyWifiPermission(getApplication())
-            ) {
-                connectRoomWifi(room)
-            } else {
-                maybeAutoInspect(room)
+            when (decision) {
+                AutoWifiPolicy.Decision.RELEASE -> {
+                    // 1.19.0：这个班没绑 SSID（或没绑却还挂着 App 的连接 / 请求）——
+                    // 断开 App 自己建的 specifier 连接，把 WiFi 选择权交回系统和用户，
+                    // 不然用户在系统列表里点其他网络会被这条请求压住
+                    releaseRoomWifi(
+                        note = if (expected.isNullOrBlank()) {
+                            "本班还没绑定 WiFi，已断开 App 之前的连接，请在系统列表手动连接"
+                        } else {
+                            null
+                        }
+                    )
+                    maybeAutoInspect(room)
+                }
+
+                AutoWifiPolicy.Decision.CONNECT -> {
+                    if (WifiStateHelper.hasNearbyWifiPermission(getApplication())) {
+                        connectRoomWifi(room)
+                    } else {
+                        // 没权限连不了新网：但 App 若还攥着一条别的网络（连错/上次没放掉），
+                        // 也要先放掉，用户才能去系统列表手动连新网络
+                        if (linked != null && !linked.equals(expected?.trim(), ignoreCase = true)) {
+                            releaseRoomWifi()
+                        }
+                        maybeAutoInspect(room)
+                    }
+                }
+
+                else -> {
+                    // 绑了别的网、但 App 自己还攥着一条不相符的连接（连错 / 上次没放掉）：
+                    // 即使这次不自动连也要放掉，否则系统列表里点新网络会没反应
+                    if (linked != null && !linked.equals(expected?.trim(), ignoreCase = true)) {
+                        releaseRoomWifi()
+                    }
+                    maybeAutoInspect(room)
+                }
             }
         }
     }
@@ -1236,8 +1285,6 @@ class InspectionViewModel(
      * 不记住"上次连过"：每个班 SSID 都不同，本来就该走一个断一个。
      */
     fun connectRoomWifi(room: RoomInfo) {
-        if (_state.value.wifiConnecting) return
-
         val ssid = _state.value.ssidOf(room)
         if (ssid.isNullOrBlank()) {
             _state.update {
@@ -1250,9 +1297,15 @@ class InspectionViewModel(
             return
         }
 
+        // 1.19.0：不再因为「上一次还在连」直接 return —— 那会让连接失败 / 回调丢失后
+        // 整个按钮点了没反应。每次点击都取消旧的、重新发起；token 让旧回调的迟到结果失效
+        connectAttempt++
+        val attempt = connectAttempt
+        wifiConnector.disconnect()
         _state.update { it.copy(wifiConnecting = true, wifiConnectingSsid = ssid) }
 
         wifiConnector.connect(ssid) { result ->
+            if (attempt != connectAttempt) return@connect
             result.onSuccess {
                 _state.update {
                     it.copy(
@@ -1276,6 +1329,50 @@ class InspectionViewModel(
             // 界面上显示的状态必须和真实链路一致
             refreshWifi()
         }
+    }
+
+    /** 取消正在进行的连接（「正在连接…」旁给一个取消入口，别让人干等系统框）。 */
+    fun cancelWifiConnect() {
+        connectAttempt++
+        wifiConnector.disconnect()
+        _state.update {
+            it.copy(
+                wifiConnecting = false,
+                wifiConnectingSsid = null,
+                linkedSsid = null,
+                message = "已取消连接"
+            )
+        }
+        refreshWifi()
+    }
+
+    /**
+     * 放掉本 App 建的 WiFi 连接（`WifiNetworkSpecifier`），把选网交回用户手动。
+     *
+     * 1.19.0：点「系统列表」去手动选网之前必须先走这里。只要 App 还挂着
+     * specifier 请求 / 连接，系统 WiFi 列表里点别的网络可能被这条请求压住 ——
+     * 现场表现就是「点了没反应」。
+     */
+    fun releaseWifiConnection() {
+        releaseRoomWifi()
+    }
+
+    /**
+     * 断掉 App 自己的连接并清 UI 上的连接态（不改系统里用户自己连的网络）。
+     * [note] 非空时作为 Snackbar 提示；为空保留当前提示不动。
+     */
+    private fun releaseRoomWifi(note: String? = null) {
+        connectAttempt++
+        wifiConnector.disconnect()
+        _state.update {
+            it.copy(
+                wifiConnecting = false,
+                wifiConnectingSsid = null,
+                linkedSsid = null,
+                message = note ?: it.message
+            )
+        }
+        refreshWifi()
     }
 
     // ---------------------------------------------------------------- 归档

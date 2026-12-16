@@ -1,7 +1,6 @@
 package com.fieldops.wifiinspect.ui
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -11,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -18,7 +18,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
+import com.fieldops.wifiinspect.ui.theme.AppStyle
 
 /**
  * 详情页的统一卡片容器：外面一行标题，里面一张卡片。
@@ -37,14 +39,22 @@ internal fun SectionCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
-    // 深色下 0.18 的描边几乎看不见，卡片会和背景糊成一片
-    val borderAlpha = if (isSystemInDarkTheme()) 0.30f else 0.18f
 
     Column(modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            // 1.19.0：标题左侧加 3dp 主色竖条，三块卡片扫一眼就能定位分界。
+            // 它在归档截图的裁剪范围内（标题行在起点下方），样式已和截图口径一起确认
+            Box(
+                Modifier
+                    .width(3.dp)
+                    .height(14.dp)
+                    .clip(RoundedCornerShape(1.5.dp))
+                    .background(scheme.primary)
+            )
+            Spacer(Modifier.width(7.dp))
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleMedium,
@@ -55,9 +65,9 @@ internal fun SectionCard(
         }
         Spacer(Modifier.height(8.dp))
         Surface(
-            shape = RoundedCornerShape(16.dp),
+            shape = AppStyle.CardShape,
             color = scheme.surface,
-            border = BorderStroke(1.dp, scheme.outline.copy(alpha = borderAlpha)),
+            border = AppStyle.cardBorder(),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(Modifier.padding(16.dp), content = content)
