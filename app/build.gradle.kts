@@ -15,14 +15,16 @@ android {
         applicationId = "com.fieldops.wifiinspect"
         minSdk = 26          // Android 8.0+，覆盖绝大多数在用设备
         targetSdk = 35
-        // 41 = 1.16.1：修三处真机问题 —— 飞书列名带年级（高三 17 班 / 老列「17班」原地改名）、
-        //      写记录改用列名（修 1254045 FieldNameNotFound）、状态图失败出固定中文提示并补挂
-        //      ViewTree owner（此前 ComposeView 抛 ViewTreeLifecycleOwner not found）。
+        // 42 = 1.17.0：应用内在线升级 —— 检查更新（GitHub Releases 或自定义 update.json 直链）→
+        //      下载安装包（边下边算 SHA-256）→ 校验大小/哈希 → FileProvider 拉起系统安装器，
+        //      失败一律固定中文提示；首次安装未知应用权限自动跳设置页并返回续装。
+        //      41 是 1.16.1：飞书列名带年级（高三 17 班 / 老列「17班」原地改名）+ 写记录改用列名
+        //      （修 1254045 FieldNameNotFound）+ 状态图固定中文提示与 ViewTree owner 修复；
         //      40 是 1.16.0 学校预设（楼栋 / 楼层下拉 + SSID 前缀点选）；39 是 1.15.0 WiFi 对应表 +
         //      楼层分组 + 自动流程提示；38 是 1.14.0 自动测速归档 + 小结 + 导出覆盖；37 是 1.13.0
         //      年级推演 + 自动连 WiFi；36 是 1.12.0 年级管理；35 是 1.11.3 删「本周结论」卡
-        versionCode = 41
-        versionName = "1.16.1"
+        versionCode = 42
+        versionName = "1.17.0"
     }
 
     buildTypes {

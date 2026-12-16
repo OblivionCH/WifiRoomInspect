@@ -44,6 +44,22 @@ fun AppRoot() {
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
+    // 在线升级（1.17.0）：Activity 级 ViewModel（不带 key），换学校不重建也不重查。
+    // 自动检查每次进程只跑一次、失败或没更新都静默；弹窗统一由 [UpdateDialogs] 托管
+    val updateVm: UpdateViewModel = viewModel()
+    val updateState by updateVm.state.collectAsStateWithLifecycle()
+    LaunchedEffect(updateVm) { updateVm.autoCheck() }
+
+    // 从系统「安装未知应用」设置页返回时：若已授权，自动接着拉起安装器
+    val updateLifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(updateLifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) updateVm.onResumed()
+        }
+        updateLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { updateLifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     /** null = 还在读注册表（首次升级要从老数据复制，可能要几秒）。 */
     var schools by remember { mutableStateOf<List<SchoolSummary>?>(null) }
     var currentId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -74,6 +90,8 @@ fun AppRoot() {
         SchoolListScreen(
             schools = schools,
             snackbarHostState = snackbarHostState,
+            updateState = updateState,
+            onCheckUpdate = updateVm::checkNow,
             onOpen = { currentId = it.id },
             onAdd = { name, template ->
                 scope.launch {
@@ -122,20 +140,30 @@ fun AppRoot() {
                 }
             }
         )
-        return
+    } else {
+        // key(school.id)：切学校时把这里面的 rememberSaveable（当前打开的班级）清掉。
+        // ViewModel 不靠它区分 —— 那是 viewModel(key = ...) 的事，见 [SchoolApp]
+        key(current.id) {
+            SchoolApp(
+                school = current,
+                schools = schools.orEmpty().map { it.entry },
+                snackbarHostState = snackbarHostState,
+                onSwitchSchool = { currentId = it.id },
+                onManageSchools = { currentId = null }
+            )
+        }
     }
 
-    // key(school.id)：切学校时把这里面的 rememberSaveable（当前打开的班级）清掉。
-    // ViewModel 不靠它区分 —— 那是 viewModel(key = ...) 的事，见 [SchoolApp]
-    key(current.id) {
-        SchoolApp(
-            school = current,
-            schools = schools.orEmpty().map { it.entry },
-            snackbarHostState = snackbarHostState,
-            onSwitchSchool = { currentId = it.id },
-            onManageSchools = { currentId = null }
-        )
-    }
+    // 升级弹窗放在最外层：冷启动自动检查时用户可能已经点进某所学校了，
+    // 只挂在「学校列表」页上的话就永远看不见更新提示
+    UpdateDialogs(
+        state = updateState,
+        onDownload = updateVm::download,
+        onInstall = updateVm::install,
+        onRetryCheck = updateVm::checkNow,
+        onDismiss = updateVm::dismiss,
+        onSaveUrl = updateVm::saveCustomUrl
+    )
 }
 
 /**

@@ -71,6 +71,9 @@ fun SchoolListScreen(
     /** null = 还在读注册表（首次启动要从老数据复制，可能要几秒）。 */
     schools: List<SchoolSummary>?,
     snackbarHostState: SnackbarHostState,
+    /** 在线升级状态与「检查更新」入口（1.17.0）；弹窗本身挂在 AppRoot 最外层。 */
+    updateState: UpdateUiState,
+    onCheckUpdate: () -> Unit,
     onOpen: (SchoolEntry) -> Unit,
     onAdd: (String, SchoolTemplate) -> Unit,
     onRename: (SchoolEntry, String) -> Unit,
@@ -94,6 +97,8 @@ fun SchoolListScreen(
             SchoolListHeader(
                 manageMode = effectiveManage,
                 canManage = !loaded.isNullOrEmpty(),
+                updateState = updateState,
+                onCheckUpdate = onCheckUpdate,
                 onToggleManage = { manageMode = !manageMode }
             )
 
@@ -226,6 +231,8 @@ fun SchoolListScreen(
 private fun SchoolListHeader(
     manageMode: Boolean,
     canManage: Boolean,
+    updateState: UpdateUiState,
+    onCheckUpdate: () -> Unit,
     onToggleManage: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -261,6 +268,22 @@ private fun SchoolListHeader(
                 )
             }
             Spacer(Modifier.weight(1f))
+            // 应用内在线升级入口（1.17.0）：检查中/下载中置灰，避免重复触发；
+            // 结果（已是最新 / 新版本 / 失败原因）由 AppRoot 的升级弹窗统一展示
+            Text(
+                text = when (updateState.stage) {
+                    UpdateStage.CHECKING -> "检查中…"
+                    UpdateStage.DOWNLOADING -> "下载中…"
+                    else -> "检查更新"
+                },
+                color = scheme.onPrimary.copy(alpha = if (updateState.busy) 0.5f else 0.9f),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .clickable(enabled = !updateState.busy, onClick = onCheckUpdate)
+                    .padding(horizontal = 8.dp, vertical = 5.dp)
+            )
             if (canManage) {
                 Text(
                     text = if (manageMode) "完成" else "管理",
@@ -270,7 +293,7 @@ private fun SchoolListHeader(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
                         .clickable(onClick = onToggleManage)
-                        .padding(horizontal = 12.dp, vertical = 5.dp)
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
                 )
             }
         }

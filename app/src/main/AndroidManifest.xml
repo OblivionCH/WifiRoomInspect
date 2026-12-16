@@ -35,6 +35,12 @@
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
+    <!--
+        应用内在线升级（1.17.0 起）：Android 8+ 装第三方 APK 要先拿到「安装未知应用」授权。
+        能不能装最终看系统设置里的开关（canRequestPackageInstalls），这条声明只是让
+        App 有资格去申请并跳到那个设置页；不声明的话跳过去也开不了。
+    -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- Android 11+ 需要声明可见性，才能列出并启动「第三方测试 App」 -->
     <queries>
@@ -48,6 +54,14 @@
             只能退回系统分享面板。
         -->
         <package android:name="com.tencent.mm" />
+        <!--
+            应用内升级：拉起系统安装器（ACTION_VIEW + apk MIME）。
+            声明后 Android 11+ 的包可见性过滤才不会把安装器藏掉。
+        -->
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="application/vnd.android.package-archive" />
+        </intent>
     </queries>
 
     <application
@@ -69,6 +83,21 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!--
+            应用内升级：把 filesDir/updates/ 里的安装包以 content:// 交给系统安装器。
+            Android 7+ 禁止把 file:// 暴露给别的应用（FileUriExposedException），必须走 FileProvider；
+            grantUriPermissions 配合 Intent 的 FLAG_GRANT_READ_URI_PERMISSION 临时授权读取。
+        -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 
 </manifest>

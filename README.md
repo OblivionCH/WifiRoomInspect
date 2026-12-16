@@ -31,6 +31,15 @@
   - 存 `files/schools/sN/school-meta.json`；全部删掉保存 = 清空退回纯手输；老版本没有这个文件时读成空预设；重复 / 超长 / 带控制字符会当场拦住
 - 一台设备管多所学校，各校数据各存一份，互不干扰
 
+### 在线升级（1.17.0 起）
+- 第一屏标题栏右侧「**检查更新**」：手动检查；冷启动时也会**自动静默检查一次**（没更新 / 网络不通都不打扰），有新版直接弹窗「发现新版本 v1.17.0」+ 更新说明 + 安装包大小，可点「立即更新」或「稍后」；弹窗挂在 App 最外层，停在哪一页都能弹
+- **默认更新源**：GitHub Releases（`OblivionCH/WifiRoomInspect` 的 `releases/latest`）。发布资产里附了 `update.json` 就以它为准；没有就从 tag / 正文 / apk 资产凑一份（见下面发布说明）
+- **可换更新源**：升级弹窗里的「**更新源**」→ 填自己的 `update.json` 完整地址（留空 = 回到默认 GitHub 发布页），存 `update_prefs`；适合 GitHub 访问慢或想放到校内服务器
+- **下载与校验**：应用内自己下到 `filesDir/updates/`，弹窗显示进度条和「已下载 / 总大小」，可随时「取消」；边下边算 SHA-256，下完核对大小 + SHA-256，对不上直接删文件并给固定中文原因
+- **安装**：`FileProvider` 把 `content://` 交给系统安装器；Android 8+ 第一次装会跳到系统「安装未知应用」授权页，回来**自动续装**；覆盖安装保留全部学校数据和巡检记录
+- **版本判断只认 `versionCode`**（系统覆盖安装也认它）；清单确实没给版本码时才退回 `x.y.z` 逐段数字比较
+- **失败只弹固定中文**（连不上 / 超时 / 限流 / 找不到版本 / 清单格式不对 / 没找到 apk / 下载中断 / 大小不对 / 校验没过 / 存不进去 / 没装未知应用权限 / 没安装器），不出现英文异常原文
+
 ### 班级列表页
 - 顶部标题是**当前校名 + ▾**，点开是切换学校弹层（底部还有「管理学校」直通第一屏）
 - 按年级分组（高一 / 高二 / 高三……由建校时的模板决定），一行 4 个长方形格子平铺
@@ -263,8 +272,9 @@ zip 文件名：`校名_第15周_2026-12-14至2026-12-20.zip`（按**教学周�
 | `ACCESS_FINE_LOCATION` / `ACCESS_COARSE_LOCATION` | 读 WiFi 名称（SSID） | **运行时权限**，进详情页若「已连接但没权限」自动申请一次。Android 把 SSID 当位置信息，**且必须同时打开系统定位总开关**，否则照样返回 `<unknown ssid>` |
 | `NEARBY_WIFI_DEVICES`（Android 13+） | 连接 WiFi | **运行时权限**，targetSdk 33 起没有它调 `requestNetwork` 会抛 `SecurityException`。带 `usesPermissionFlags="neverForLocation"`，声明不用 WiFi 信息推算位置（权限框文案更贴切）。在弹层里点「连接」时才申请 |
 | `WRITE_EXTERNAL_STORAGE` | 导出 zip 到下载目录 | **仅 Android 9 及以下需要**（`maxSdkVersion=28`），Android 10+ 走 MediaStore 免权限 |
+| `REQUEST_INSTALL_PACKAGES` | 应用内在线升级安装 APK（1.17.0 起） | Android 8+ 的**特殊权限**：声明后 App 才有资格跳到「安装未知应用」开关，真正开关由用户在系统设置里打开。安装包经 `FileProvider`（`${applicationId}.fileprovider`，`res/xml/file_paths.xml` 只暴露 `files/updates/`）以 `content://` 交给系统安装器，不暴露 `file://` |
 | — | 选图 | 系统 Photo Picker，**不需要**读相册权限 |
-| — | 打开第三方 App / 拉起微信 | 用 `<queries>` 声明可见性，**不需要** `QUERY_ALL_PACKAGES` |
+| — | 打开第三方 App / 拉起微信 / 系统安装器 | 用 `<queries>` 声明可见性（拉起微信的 `com.tencent.mm` + 系统安装器的 `ACTION_VIEW` + `application/vnd.android.package-archive`），**不需要** `QUERY_ALL_PACKAGES` |
 
 `android:usesCleartextTraffic="true"`：204 探测端点用的是明文 HTTP（少一次 TLS 握手，测的是「能不能出去」而不是「证书对不对」）。只发送探测请求和测速用的随机数据，不传任何隐私信息。
 
@@ -272,13 +282,34 @@ zip 文件名：`校名_第15周_2026-12-14至2026-12-20.zip`（按**教学周�
 
 ## 三、怎么编译出 APK
 
-- **已经编译好了**：`apk\ClassroomInspect-1.16.1.apk`（6.9 MB，可直接装手机）。
+- **已经编译好了**：`apk\ClassroomInspect-1.17.0.apk`（7.0 MB，可直接装手机）。
 > 改完代码后，双击项目根目录的 `rebuild-apk.bat` 就会重新编译，产物在 `apk\app-release.apk`。
+
+### 发布一个能在线升级的新版本（1.17.0 起）
+
+1. 改 `app/build.gradle.kts` 的 `versionCode`（必须**严格 +1**，覆盖安装只认它）和 `versionName`；
+2. 编译并把产物放到 `apk\ClassroomInspect-<versionName>.apk`；
+3. 发布源二选一（填了自定义更新源就只用自定义那个）：
+   - **GitHub Releases（默认）**：建 Release、tag 写版本号（如 `v1.17.0`），把 APK 当资产传上去。**推荐再附一个 `update.json` 资产**（字段最全、有 sha256）；不附也能用：正文里写一行 `versionCode: 42`，资产带 `digest` 时自动取 SHA-256：
+     ```json
+     {
+       "versionCode": 42,
+       "versionName": "1.17.0",
+       "apkUrl": "https://example.com/ClassroomInspect-1.17.0.apk",
+       "size": 6997612,
+       "sha256": "64位小写十六进制",
+       "notes": "这版改了什么（显示在升级弹窗里）"
+     }
+     ```
+   - **自定义 `update.json` 直链**：把上面那份 JSON 放到任意 http(s) 地址，在 App 升级弹窗「更新源」里填地址即可（覆盖默认源）；
+4. `sha256` / `size` 怎么来：`certutil -hashfile apk\ClassroomInspect-1.17.0.apk SHA256`（或取文件哈希，`size` 填字节数）；
+5. 覆盖安装的前提：**同一个签名**（本工程一直用 debug 签名打 release）、新 `versionCode` 大于旧包。
 
 **版本记录**
 
 | 版本 | 变更 |
-|---|---|
+|---|---|---|
+| 1.17.0 | **应用内在线升级**。第一屏「检查更新」+ 冷启动自动静默检查一次；弹窗走 `AppRoot` 最外层（停在哪一页都能弹）。**默认更新源 GitHub Releases**（`releases/latest`，资产里有 `update.json` 就以它为准，否则从 tag / 正文 `versionCode: 42` / apk 资产 + `digest` 凑一份）；**「更新源」可填自定义 `update.json` 直链**（`update_prefs`，留空恢复默认）。**只认 `versionCode` 判新旧**（没有版本码才退回 `x.y.z` 逐段比较）。下载自己走 `HttpURLConnection` 到 `filesDir/updates/`（不依赖 DownloadManager），边下边算 SHA-256 + 弹窗进度 / 可取消，下完核对 `size` 与 `sha256`，不符删包；`FileProvider` 交 `content://` 给系统安装器（`REQUEST_INSTALL_PACKAGES` + `<queries>` 安装器声明），首次没授权自动跳「安装未知应用」设置页、返回后自动续装。失败一律固定中文（`UpdateError`，绝不漏英文异常原文）。新增 39 个用例（`UpdateManifestTest` 22 / `UpdateDownloadTest` 8 / `UpdateConfigTest` 9），总数 372 → **411** |
 | 1.16.1 | **修三处真机问题**。① **飞书列名带年级**：`FeishuSheet.columnNames` 对手写班名默认列名从 `label` 改成 `fullName`（高三 17 班 → `高三 17 班`，不再只是 `17班`），编码班号仍直接当列名；`FeishuSync.ensureColumns` 看到表里已有旧列名（`17班`）时先 `PUT /fields/{field_id}` 原地改名复用（保留列和值），改名失败就照常新建列不挡同步。② **飞书 `1254045 FieldNameNotFound`**：根因不是"没测完没数据"，是写记录 `fields` 的 key 用了 `field_id` —— 飞书记录接口只认列名（`field_id` 只给字段结构接口用）。`FeishuSync.rowValues` 改成按列名写、主键兜底也用主键列名；`1254045` 加进错误映射（`STRUCTURE`，提示表里找不到该列名、再同步会自动补建）；假飞书服务器同步按真飞书规则校验（传 `field_id` 就报 1254045）。③ **状态图固定中文提示 + 能出图**：`StatusPoster.render` 给裸 `android.app.Dialog` 里的 `ComposeView` 显式挂上 `ViewTreeLifecycleOwner` / `ViewTreeViewModelStoreOwner` / `ViewTreeSavedStateRegistryOwner`（此前 `setContent` 抛 `ViewTreeLifecycleOwner not found …`，用户只看到一串英文）；新增 `StatusImageError` / `StatusImageException`，渲染 / 保存失败只弹固定中文（内存不足 / 没有存储权限 / 图片没能生成），不再拼 `error.message`；`ImageExporter` 不再拼 `e.message`（EACCES 之类英文），Android 9 及以下点状态图先申请存储权限。新增 10 个用例（`StatusImageErrorTest` 4 / `FeishuSheetTest` +1 / `FeishuClientTest` +3 / `FeishuSyncTest` +2），总数 362 → **372** |
 | 1.16.0 | **学校预设：楼栋 / 楼层下拉 + SSID 前缀点选**（`school-meta.json`，学校列表「管理 → 预设」里设，全校共用；都是**可选快捷方式，手写照旧保留**）。① **数据**：新增 `SchoolPresetStore` 落盘 `files/schools/sN/school-meta.json`（`version` / `buildings` / `ssidPrefixes`）；老版本没有该文件读成空；`save` 先校验（`SchoolPresetRules`：楼栋 ≤16 字、前缀 ≤32 字节 UTF-8、不许控制字符、忽略大小写去重，最多 30 栋 / 12 前缀）再原子替换，不合法原文件不动；`SchoolSummary` 加 `presets` 随 `loadAll()` 读，ViewModel `reloadPresets()` 在进校 / ON_RESUME 时重读。② **设**：学校列表「管理」卡片上多「预设」→ 弹窗分两段（楼栋 / 楼层预设、SSID 前缀预设）列表逐条移除、输入框添加、错误红字，保存才落盘。③ **用**：详情页「手动设置」的楼层 / 路线分组右侧多「预设 ▾」下拉（选预设填入，输入框仍可手写）；SSID 下方出现前缀预设胶囊，点一下把前缀加到当前输入最前（已有预设前缀会被替换，裸串则前置补齐），非预设前缀 / 完整 SSID 照旧手打；「WiFi 对应表 → 逐班编辑」顶部同样有前缀胶囊（作用于最后聚焦的那一行）；「按规律设 WiFi」模板下也有（点到模板最前面，如 `HYZ-` → `HYZ-{floor}-{no}`）。新增 29 个用例（`SchoolPresetsTest` 20 / `SchoolPresetStoreTest` 9），总数 333 → **362** |
 | 1.15.0 | **WiFi 对应表（手动改 / 粘贴导入）+ 楼层 · 路线分组与按规律批量设 SSID + 自动流程被挡提示**（按用户取舍：**不做多 SSID / 前缀匹配**，一个班仍绑一个固定 SSID）。① **数据**：`room-meta.json` 升到 schema v2 —— 原来的 `rooms`（班 id → SSID）旁边并列一个 `groups`（班 id → 楼层 / 路线分组），老 v1 文件照读（`groups` 当空）、首次迁移顺手把老 `weeks/` 里的 `expectedSsid` 搬进 `rooms`；写入统一走 `update(setSsids, clearSsids, setGroups, clearGroups)`，先校验（`SsidRules`：SSID ≤ 32 字节 UTF-8、分组 ≤ 16 字）再整批原子替换，校验不过原文件一个字节不动，空 = 清除。② **手动改 SSID 三条路**：详情页网络连接卡片「本班 WiFi / 楼层分组」行 →「手动设置」弹窗（单班、可清空）；管理模式「WiFi 对应表」→「逐班编辑」多班草稿一次保存；「粘贴导入」把「教室 ↔ SSID」清单整段贴进来（`SsidTable`：空格 / Tab / 逗号 / 中文逗号 / 分号 / 冒号 / 等号都认，第三列当分组，`#` / `//` 注释与空行跳过，班号 / `2601` / `1班` / `高一1班` 都匹配，**只写「1班」同时对上两个年级时按歧义报错不瞎挑**，同班多行取最后一行并记重复，未匹配 / 无效 / 重复逐行带行号，确认后只写有效行）。③ **按楼层规律批量设 SSID**：管理模式「按规律设 WiFi」→ 选分组 → 填模板（`SsidTemplate` 占位符 `{floor}{code}{no}{n}{idx}{i}`，示例 `HYZ-{floor}-{no}`）→ 逐班「原 → 新」预览，没设分组却用 `{floor}` / 班名无数字却用 `{code}`·`{no}`·`{n}` / 未知占位符 / 超 32 字节 / **同组两个班撞同一个 SSID（两边都标错）** 一律标红不写，确认只写有效行。④ **楼层 / 路线分组视图**：`RoomGroups.sections` 按分组名里的数字自然排（`2楼` 在 `10楼` 前）、没数字的排数字后、未分组永远最后；列表上方多一排「按年级 / 按楼层 / 路线」胶囊（只有设过分组才出现），管理模式强制按年级，分组视图不提供「＋ 添加」。⑤ **自动流程提示 `AutoFlowHint`**：网络连接卡片两个开关下面多一行按现场排查顺序给原因 + 动作 —— 都关 / 没设本班 SSID（→「手动设置」）/ 缺「附近的设备」权限（→「去授权」）/ 连的是别的班（→「连接本班 WiFi」）/ 连上却读不到 SSID（定位权限 →「授予权限」、定位关 →「打开定位」、ROM 屏蔽只说明）/ 系统低于 Android 10 / 自动测速关着 / 已测完归档会跳过；历史周、正在测、正在连时不提示。新增 **60** 个用例（`SsidRulesTest` 5 / `RoomGroupsTest` 7 / `SsidTableTest` 10 / `SsidTemplateTest` 10 / `AutoFlowHintTest` 20 / `RoomMetaStoreTest` 8），总数 273 → **333** |
@@ -476,6 +507,11 @@ app/src/main/java/com/fieldops/wifiinspect/
 │   ├── ZipExporter.kt           ★ zip 打包 + 写下载目录（MediaStore / 传统路径双分支，同名覆盖一周只留一份）
 │   ├── ImageExporter.kt         状态图落相册（MediaStore.Images / 传统 Pictures 双分支；失败只抛固定中文 StatusImageException）
 │   ├── StatusImageError.kt      ★ 状态图失败 → 固定中文提示语（绝不漏英文异常原文），纯函数
+│   ├── UpdateManifest.kt        ★ 在线升级清单：update.json / GitHub releases JSON 解析、versionCode 与 x.y.z 比较、大小格式化，纯函数
+│   ├── UpdateError.kt           ★ 升级失败 → 固定中文提示语（绝不漏英文异常原文），纯函数
+│   ├── UpdateConfig.kt          自定义更新源地址（update_prefs，留空 = GitHub Releases）校验与存取
+│   ├── UpdateDownload.kt        ★ 安装包边下边算 SHA-256 + 进度、大小 / 哈希校验（纯 JVM）
+│   ├── UpdateClient.kt          ★ 升级网络层：GitHub releases/latest、update.json 直链、下载安装包（错误翻固定中文）
 │   ├── NetProbe.kt              ★ 网络探测：TCP 延时 → 204 连通 → Range 下载（全部可绑定到指定 Network）
 │   ├── WifiConnector.kt         ★ WiFi 连接：WifiNetworkSpecifier + requestNetwork，连接状态是进程级的
 │   ├── WifiStateHelper.kt       读当前 WiFi 连接状态与 SSID（含定位权限的降级处理）
@@ -487,8 +523,8 @@ app/src/main/java/com/fieldops/wifiinspect/
 │   ├── FeishuClient.kt          ★ 唯一碰飞书 HTTP 的一层：token、wiki get_node、fields（建列 / 改名）、search、batch_*，错误码翻人话（含 1254045）
 │   └── FeishuSync.kt            ★ 同步编排：换知识库链路的 token → 补列（旧列名原地改名）→ 找行 → 整行按列名写 → 成功才删队列，退避重试
 ├── ui/
-│   ├── AppRoot.kt               学校层：读注册表、加/改名/移除，选中的学校交给 SchoolApp
-│   ├── SchoolListScreen.kt      学校列表页（卡片 + 管理 + 添加对话框 + 管理里「预设」入口）
+│   ├── AppRoot.kt               学校层：读注册表、加/改名/移除，选中的学校交给 SchoolApp；全局升级弹窗也挂这里
+│   ├── SchoolListScreen.kt      学校列表页（卡片 + 管理 + 添加对话框 + 管理里「预设」入口 + 标题栏「检查更新」）
 │   ├── SchoolPresetsDialog.kt   ★ 学校预设弹窗（楼栋 / 前缀两段可增删）+ 共用前缀胶囊 PrefixChips
 │   ├── SchoolPickerSheet.kt     校内切学校弹层（标题 ▾ 点开）
 │   ├── InspectionViewModel.kt   唯一状态持有者，**一所学校一个**（factory + key 绑定）
@@ -503,6 +539,8 @@ app/src/main/java/com/fieldops/wifiinspect/
 │   ├── NetTestCard.kt           网络测试卡片：两列指标 + 展开收起的表盘 + 按卡片裁剪截图
 │   ├── SpeedGauge.kt            半圆仪表盘（Canvas 手绘，六层，量程自适应）
 │   ├── Formatters.kt            文件大小/时间格式化、图片降采样解码
+│   ├── UpdateViewModel.kt       ★ 应用内升级：自动 / 手动检查 → 下载进度 → 校验 → FileProvider 拉起安装 + 未知应用权限引导
+│   ├── UpdateDialogs.kt         升级弹窗（检查中 / 最新 / 新版本 / 下载中 / 就绪 / 失败 + 更新源设置）
 │   └── theme/Theme.kt           配色与大字排版
 ├── util/WeekUtil.kt             ISO 周次、日期、时间戳
 └── util/FlushGuard.kt           「拿不到就放弃」的锁：飞书同步的三个触发源不许同时跑
@@ -523,4 +561,5 @@ app/src/main/java/com/fieldops/wifiinspect/
 - ~~自动流程被权限 / 未连网挡住时说明原因~~ → 已在 1.15.0 做了（`AutoFlowHint` + 网络连接卡片开关下方的提示行）
 - 明确不做（1.15.0 用户决定）：**多 SSID / 前缀通配** —— 一个班只绑一个固定 SSID，批量维护靠「WiFi 对应表」和「按规律设 WiFi」
 - ~~学校预设：楼栋 / 楼层下拉 + SSID 前缀点选~~ → 已在 1.16.0 做了（`SchoolPresetRules` + `SchoolPresetStore` + 学校列表「管理 → 预设」，`school-meta.json`）
+- ~~应用内在线升级~~ → 已在 1.17.0 做了（`UpdateViewModel` + `UpdateClient` + `UpdateManifest` / `UpdateDownload` + `UpdateDialogs` + `FileProvider`；默认 GitHub Releases，支持自定义 `update.json` 直链，下载后校验 `size` / `sha256`）
 - 飞书/OCR 自动识别 → 与当前归档逻辑解耦，在 `importShot` 成功后挂钩子即可

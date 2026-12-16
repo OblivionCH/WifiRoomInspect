@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    应用内升级（1.17.0）下载的安装包放在 filesDir/updates/，
+    通过 FileProvider 以 content:// 交给系统安装器读取（Android 7+ 不允许 file:// 跨应用）。
+
+    files-path 的 name 只是 URI 里的段名，path 要和 UpdateViewModel.UPDATE_DIR 对齐。
+-->
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <files-path
+        name="updates"
+        path="updates/" />
+</paths>
