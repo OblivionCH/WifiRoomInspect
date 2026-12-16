@@ -6,6 +6,7 @@ import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.ColorDrawable
+import android.view.Choreographer
 import android.view.View
 import android.view.Window
 import android.view.WindowManager
@@ -27,7 +28,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,8 +52,10 @@ import com.fieldops.wifiinspect.data.StatusImageError
 import com.fieldops.wifiinspect.data.StatusImageException
 import com.fieldops.wifiinspect.data.StatusReport
 import com.fieldops.wifiinspect.ui.theme.WifiInspectTheme
+import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 
 /**
@@ -230,13 +232,32 @@ internal object StatusPoster {
     /**
      * 等 composition 建完并完成首次 layout。
      *
-     * 判据是 `width > 0`：窗口设成 1×1，能测出 1 像素就说明 ViewRootImpl 已经走过
-     * 一次 traversal，而 Compose 的子节点必须组合完才有尺寸。
+     * 判据是 `width > 0 && height > 0`：Dialog.show() 之后 ViewRootImpl 会在下一帧
+     * traversal 里测量布局，而 Compose 子节点必须先组合完才有尺寸。
+     *
+     * **不要用 `withFrameNanos` 等帧**：它要从 CoroutineContext 里取 `MonotonicFrameClock`，
+     * 而这里跑在 `viewModelScope`（`Dispatchers.Main`）上，根本拿不到 Compose 的帧时钟，
+     * 会直接抛 `IllegalStateException: A MonotonicFrameClock is not available in this
+     * CoroutineContext` —— 1.17.0 真机上就是它把状态图拦在「绘制状态图时出错」。
+     * 这里改用 View 自己的 `Choreographer`，只依赖主线程 Looper，与协程调度器无关。
      */
     private suspend fun awaitLayout(view: View) {
         repeat(MAX_WAIT_FRAMES) {
-            if (view.width > 0 && view.height > 0) return
-            withFrameNanos { }
+            if (view.width > 0 && view.height > 0) {
+                // 再多等一帧：让首次组合 / 绘制落定，避免量到尺寸却画出半截空内容
+                awaitNextFrame()
+                return
+            }
+            awaitNextFrame()
+        }
+    }
+
+    /** 挂起一帧（主线程 Choreographer 回调），不依赖 CoroutineContext 里的帧时钟。 */
+    private suspend fun awaitNextFrame() {
+        suspendCancellableCoroutine<Unit> { cont ->
+            Choreographer.getInstance().postFrameCallback {
+                if (cont.isActive) cont.resume(Unit)
+            }
         }
     }
 }

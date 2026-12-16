@@ -220,6 +220,7 @@ zip 文件名：`校名_第15周_2026-12-14至2026-12-20.zip`（按**教学周�
 - **配色和副标题共用一份规则**（`TileLabeling.tileColors/subtitleOf/statusTextOf`）。手写 Canvas 排一千行会漂：以后改了格子颜色，图还是旧的 —— 1.8.4 刚因为「两处各写一遍」出过这种问题
 - **微信拿不到"发到指定群"的接口**。`ACTION_SEND` + `setPackage("com.tencent.mm")` 只能拉起微信的「选择聊天」，群得用户自己点。另外**微信会丢掉 `EXTRA_TEXT`**（只认图），所以文字说明只能画进图里 —— 「未完成 N 个」那行就是为此存在的
 - **失败只弹固定中文，不再漏英文**（1.16.1 起）：渲染失败 / 没权限 / 存不进去分别提示「手机内存不足…」「没有存储权限…」「图片没能生成，请再试一次」，不再拼异常原文（`ViewTreeLifecycleOwner not found …`、`open failed: EACCES …` 这些英文）。另外裸 `android.app.Dialog` 不会自动挂 `ViewTreeLifecycleOwner`，`StatusPoster.render` 显式从 Activity 取三个 owner 挂到 `ComposeView` 上（不挂的话 `setContent` 直接抛异常，图根本出不来）；Android 9 及以下点「状态图」会先申请存储权限
+- **等布局不能用 `withFrameNanos`**（1.17.1 修）：1.17.0 真机上点「状态图」仍弹「生成状态图失败：绘制状态图时出错，请再试一次」。根因是 `StatusPoster.awaitLayout` 用 `withFrameNanos` 等 `ComposeView` 量出宽高，而调用链是 `viewModelScope.launch`（`Dispatchers.Main`），协程上下文里没有 Compose 的 `MonotonicFrameClock`，必抛 `IllegalStateException: A MonotonicFrameClock is not available in this CoroutineContext`，再被统一兜成固定中文。现在改用 `Choreographer.getInstance().postFrameCallback` + `suspendCancellableCoroutine` 按帧等待（量到尺寸后再多等一帧，让首次组合 / 绘制落定），只依赖主线程 Looper，与协程调度器无关
 
 ### 巡检小结（发工作群用，1.14.0 起）
 
@@ -282,7 +283,7 @@ zip 文件名：`校名_第15周_2026-12-14至2026-12-20.zip`（按**教学周�
 
 ## 三、怎么编译出 APK
 
-- **已经编译好了**：`apk\ClassroomInspect-1.17.0.apk`（7.0 MB，可直接装手机）。
+- **已经编译好了**：`apk\ClassroomInspect-1.17.1.apk`（7.0 MB，可直接装手机）。
 > 改完代码后，双击项目根目录的 `rebuild-apk.bat` 就会重新编译，产物在 `apk\app-release.apk`。
 
 ### 发布一个能在线升级的新版本（1.17.0 起）
@@ -290,25 +291,26 @@ zip 文件名：`校名_第15周_2026-12-14至2026-12-20.zip`（按**教学周�
 1. 改 `app/build.gradle.kts` 的 `versionCode`（必须**严格 +1**，覆盖安装只认它）和 `versionName`；
 2. 编译并把产物放到 `apk\ClassroomInspect-<versionName>.apk`；
 3. 发布源二选一（填了自定义更新源就只用自定义那个）：
-   - **GitHub Releases（默认）**：建 Release、tag 写版本号（如 `v1.17.0`），把 APK 当资产传上去。**推荐再附一个 `update.json` 资产**（字段最全、有 sha256）；不附也能用：正文里写一行 `versionCode: 42`，资产带 `digest` 时自动取 SHA-256：
+   - **GitHub Releases（默认）**：建 Release、tag 写版本号（如 `v1.17.1`），把 APK 当资产传上去。**推荐再附一个 `update.json` 资产**（字段最全、有 sha256）；不附也能用：正文里写一行 `versionCode: 43`，资产带 `digest` 时自动取 SHA-256：
      ```json
      {
-       "versionCode": 42,
-       "versionName": "1.17.0",
-       "apkUrl": "https://example.com/ClassroomInspect-1.17.0.apk",
-       "size": 6997612,
+       "versionCode": 43,
+       "versionName": "1.17.1",
+       "apkUrl": "https://example.com/ClassroomInspect-1.17.1.apk",
+       "size": 6997608,
        "sha256": "64位小写十六进制",
        "notes": "这版改了什么（显示在升级弹窗里）"
      }
      ```
    - **自定义 `update.json` 直链**：把上面那份 JSON 放到任意 http(s) 地址，在 App 升级弹窗「更新源」里填地址即可（覆盖默认源）；
-4. `sha256` / `size` 怎么来：`certutil -hashfile apk\ClassroomInspect-1.17.0.apk SHA256`（或取文件哈希，`size` 填字节数）；
+4. `sha256` / `size` 怎么来：`certutil -hashfile apk\ClassroomInspect-1.17.1.apk SHA256`（或取文件哈希，`size` 填字节数）；
 5. 覆盖安装的前提：**同一个签名**（本工程一直用 debug 签名打 release）、新 `versionCode` 大于旧包。
 
 **版本记录**
 
 | 版本 | 变更 |
 |---|---|---|
+| 1.17.1 | **修状态图第二处真机问题**。1.17.0 真机上点「状态图」仍弹「生成状态图失败：绘制状态图时出错，请再试一次」。根因：`StatusPoster.awaitLayout` 原先用 `withFrameNanos` 等 `ComposeView` 量出宽高，而调用链是 `viewModelScope.launch`（`Dispatchers.Main`），协程上下文里没有 Compose 的 `MonotonicFrameClock`，必抛 `IllegalStateException: A MonotonicFrameClock is not available in this CoroutineContext`，被统一兜成固定中文。现改用 `Choreographer.getInstance().postFrameCallback` + `suspendCancellableCoroutine` 按帧等待（量到尺寸后再多等一帧，让首次组合 / 绘制落定），只依赖主线程 Looper，与协程调度器无关；用例仍 411 个 |
 | 1.17.0 | **应用内在线升级**。第一屏「检查更新」+ 冷启动自动静默检查一次；弹窗走 `AppRoot` 最外层（停在哪一页都能弹）。**默认更新源 GitHub Releases**（`releases/latest`，资产里有 `update.json` 就以它为准，否则从 tag / 正文 `versionCode: 42` / apk 资产 + `digest` 凑一份）；**「更新源」可填自定义 `update.json` 直链**（`update_prefs`，留空恢复默认）。**只认 `versionCode` 判新旧**（没有版本码才退回 `x.y.z` 逐段比较）。下载自己走 `HttpURLConnection` 到 `filesDir/updates/`（不依赖 DownloadManager），边下边算 SHA-256 + 弹窗进度 / 可取消，下完核对 `size` 与 `sha256`，不符删包；`FileProvider` 交 `content://` 给系统安装器（`REQUEST_INSTALL_PACKAGES` + `<queries>` 安装器声明），首次没授权自动跳「安装未知应用」设置页、返回后自动续装。失败一律固定中文（`UpdateError`，绝不漏英文异常原文）。新增 39 个用例（`UpdateManifestTest` 22 / `UpdateDownloadTest` 8 / `UpdateConfigTest` 9），总数 372 → **411** |
 | 1.16.1 | **修三处真机问题**。① **飞书列名带年级**：`FeishuSheet.columnNames` 对手写班名默认列名从 `label` 改成 `fullName`（高三 17 班 → `高三 17 班`，不再只是 `17班`），编码班号仍直接当列名；`FeishuSync.ensureColumns` 看到表里已有旧列名（`17班`）时先 `PUT /fields/{field_id}` 原地改名复用（保留列和值），改名失败就照常新建列不挡同步。② **飞书 `1254045 FieldNameNotFound`**：根因不是"没测完没数据"，是写记录 `fields` 的 key 用了 `field_id` —— 飞书记录接口只认列名（`field_id` 只给字段结构接口用）。`FeishuSync.rowValues` 改成按列名写、主键兜底也用主键列名；`1254045` 加进错误映射（`STRUCTURE`，提示表里找不到该列名、再同步会自动补建）；假飞书服务器同步按真飞书规则校验（传 `field_id` 就报 1254045）。③ **状态图固定中文提示 + 能出图**：`StatusPoster.render` 给裸 `android.app.Dialog` 里的 `ComposeView` 显式挂上 `ViewTreeLifecycleOwner` / `ViewTreeViewModelStoreOwner` / `ViewTreeSavedStateRegistryOwner`（此前 `setContent` 抛 `ViewTreeLifecycleOwner not found …`，用户只看到一串英文）；新增 `StatusImageError` / `StatusImageException`，渲染 / 保存失败只弹固定中文（内存不足 / 没有存储权限 / 图片没能生成），不再拼 `error.message`；`ImageExporter` 不再拼 `e.message`（EACCES 之类英文），Android 9 及以下点状态图先申请存储权限。新增 10 个用例（`StatusImageErrorTest` 4 / `FeishuSheetTest` +1 / `FeishuClientTest` +3 / `FeishuSyncTest` +2），总数 362 → **372** |
 | 1.16.0 | **学校预设：楼栋 / 楼层下拉 + SSID 前缀点选**（`school-meta.json`，学校列表「管理 → 预设」里设，全校共用；都是**可选快捷方式，手写照旧保留**）。① **数据**：新增 `SchoolPresetStore` 落盘 `files/schools/sN/school-meta.json`（`version` / `buildings` / `ssidPrefixes`）；老版本没有该文件读成空；`save` 先校验（`SchoolPresetRules`：楼栋 ≤16 字、前缀 ≤32 字节 UTF-8、不许控制字符、忽略大小写去重，最多 30 栋 / 12 前缀）再原子替换，不合法原文件不动；`SchoolSummary` 加 `presets` 随 `loadAll()` 读，ViewModel `reloadPresets()` 在进校 / ON_RESUME 时重读。② **设**：学校列表「管理」卡片上多「预设」→ 弹窗分两段（楼栋 / 楼层预设、SSID 前缀预设）列表逐条移除、输入框添加、错误红字，保存才落盘。③ **用**：详情页「手动设置」的楼层 / 路线分组右侧多「预设 ▾」下拉（选预设填入，输入框仍可手写）；SSID 下方出现前缀预设胶囊，点一下把前缀加到当前输入最前（已有预设前缀会被替换，裸串则前置补齐），非预设前缀 / 完整 SSID 照旧手打；「WiFi 对应表 → 逐班编辑」顶部同样有前缀胶囊（作用于最后聚焦的那一行）；「按规律设 WiFi」模板下也有（点到模板最前面，如 `HYZ-` → `HYZ-{floor}-{no}`）。新增 29 个用例（`SchoolPresetsTest` 20 / `SchoolPresetStoreTest` 9），总数 333 → **362** |
@@ -529,7 +531,7 @@ app/src/main/java/com/fieldops/wifiinspect/
 │   ├── SchoolPickerSheet.kt     校内切学校弹层（标题 ▾ 点开）
 │   ├── InspectionViewModel.kt   唯一状态持有者，**一所学校一个**（factory + key 绑定）
 │   ├── RoomListScreen.kt        班级列表（年级分组网格 + 管理模式 + 八档配色 + 班号编码 / 年级管理入口 + 楼层·路线分组视图 + WiFi 对应表 / 按规律设 WiFi 入口）
-│   ├── StatusPoster.kt          ★ 状态图：非 Lazy 版式 + 离屏渲染成 Bitmap（发微信群；显式挂 ViewTree owner + 固定中文失败文案）
+│   ├── StatusPoster.kt          ★ 状态图：非 Lazy 版式 + 离屏渲染成 Bitmap（发微信群；显式挂 ViewTree owner + 固定中文失败文案；1.17.1 起用 Choreographer 等帧）
 │   ├── RoomDetailScreen.kt      单班级巡检页（+ 手动设置 WiFi / 分组 + 自动流程提示行 + 楼栋预设下拉 / 前缀胶囊）
 │   ├── SsidSetupDialogs.kt      弹窗：WiFi 对应表（逐班编辑 / 粘贴导入，逐班编辑带前缀胶囊）+ 按规律设 WiFi（选分组 → 模板（带前缀胶囊）→ 预览）
 │   ├── ClassPickerSheet.kt      班级快速切换弹层（48 格 + 当前班居中反白）
