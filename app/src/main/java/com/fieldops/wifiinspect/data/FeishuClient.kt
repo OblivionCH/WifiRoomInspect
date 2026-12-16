@@ -195,6 +195,25 @@ class FeishuClient(
         )
     }
 
+    /**
+     * 给已存在的列改名。
+     *
+     * 只用于把 1.16.0 及以前按旧规则建出来的列名（手写班名 `17班`）改成带年级的
+     * 新列名（`高三 17 班`）—— 原地改名复用 field_id，列里的值不丢。
+     */
+    fun renameField(
+        token: String,
+        target: FeishuTarget,
+        fieldId: String,
+        newName: String,
+        type: FeishuFieldType
+    ) {
+        val body = JSONObject()
+            .put("field_name", newName)
+            .put("type", type.code)
+        call("PUT", fieldsPath(target) + "/" + fieldId, token, body)
+    }
+
     // ---------------------------------------------------------------- 记录
 
     /**
@@ -433,8 +452,9 @@ class FeishuClient(
             99991672, 91403 -> FeishuException.Kind.PERMISSION
             // 知识库节点读不到（不是成员 / 没有节点阅读权限）
             131006 -> FeishuException.Kind.PERMISSION
-            // WrongFieldId / 字段不存在 / 字段名重复
-            1254009, 1254010, 1254046 -> FeishuException.Kind.STRUCTURE
+            // WrongFieldId / 字段不存在 / 字段名重复 / 字段名不存在
+            // （1254045 也会在写记录时 fields 用了 field_id 而不是列名时冒出来）
+            1254009, 1254010, 1254045, 1254046 -> FeishuException.Kind.STRUCTURE
             99991400 -> FeishuException.Kind.RATE_LIMIT
             // 兜底必须参考 HTTP 状态：飞书 5xx 的响应体里**也**带 code，
             // 如果只看 code 就会归到 UNKNOWN，而 UNKNOWN 不重试 ——
@@ -453,7 +473,12 @@ class FeishuClient(
                 "应用没有这张表的权限（$code）。请在飞书里把应用加成协作者：" +
                     "表右上角 ⋯ → 更多 → 添加文档应用"
             FeishuException.Kind.STRUCTURE ->
-                "表结构对不上（$code）：$cleanMsg。同步会自动重建列，反复失败就检查表里是不是手工删了列"
+                if (code == 1254045) {
+                    "表里找不到这个列名（1254045）：$cleanMsg。可能是刚在飞书里改了列名或删了列 —— " +
+                        "再同步一次，App 会自动补建列"
+                } else {
+                    "表结构对不上（$code）：$cleanMsg。同步会自动重建列，反复失败就检查表里是不是手工删了列"
+                }
             FeishuException.Kind.RATE_LIMIT -> "飞书接口限流（$code），稍后自动重试"
             FeishuException.Kind.SERVER -> "飞书服务器出错（HTTP $httpCode）"
             FeishuException.Kind.NETWORK -> "连不上飞书服务器"

@@ -394,13 +394,17 @@ object FeishuSheet {
     private const val MAX_COLUMN_LEN = 100
 
     /**
-     * 每个班一列，列名默认用 `RoomInfo.label`（`2501` 这类班号）。
+     * 每个班一列，列名默认用班号（`2501` 这类编码）或「年级 + 班名」（`高三 17 班`）。
+     *
+     * 为什么手写班名要带年级：编码 `2501` 本身已经说明是哪个年级，但老数据的
+     * `17班` 只说班号 —— 高三新加的 17 班如果列名只写 `17班`，表里就看不出
+     * 是哪个年级，也和旁边「高三 1 班」的写法对不上。
      *
      * 为什么要一套 fallback：班号是**用户自己填的**，老数据里全是「1班」，三个年级
      * 各有一个 —— 直接拿去建列，飞书会因为重名整个失败（而且报错在第二个列上，
      * 前面已经建好的列得手工删）。
      *
-     * 三级退化：`2501` → `高一 1 班` → `1班(高一)` → `1班(高一)2`。
+     * 三级退化：`2501` / `高三 17 班` → `高三 17 班` → `1班(高一)` → `1班(高一)2`。
      * 返回 id → 列名，顺序和传入的 [classes] 一致。
      */
     fun columnNames(classes: List<RoomInfo>): Map<String, String> {
@@ -416,7 +420,7 @@ object FeishuSheet {
             val candidates = buildList {
                 // 重名的班号一个都不用：否则先出现的那个独占 `1班`，
                 // 后两个变成 `高一 1 班`、`高二 1 班`，表格里一眼看过去像三种东西
-                if (baseCount.getValue(b) <= 1) add(b)
+                if (baseCount.getValue(b) <= 1) add(preferredNameOf(room))
                 add(full)
                 add(withGrade)
                 for (i in 2..9) add("$withGrade$i")
@@ -433,6 +437,17 @@ object FeishuSheet {
 
     /** 列名兜底的最内层：`label` 为空就用 id（id 是 ASCII 的，永远有）。 */
     private fun baseNameOf(room: RoomInfo): String = room.label.trim().ifEmpty { room.id }
+
+    /**
+     * 班号唯一时的首选列名：编码 `2501` 直接用；手写班名（`17班` / `实验班`）
+     * 补成「高三 17 班」—— 手写班名本身分不出年级，直接当列名在表里看不出是哪个年级。
+     */
+    private fun preferredNameOf(room: RoomInfo): String {
+        val label = room.label.trim()
+        if (label.isEmpty()) return room.id
+        if (GradeRules.parse(label) != null) return label
+        return room.fullName.trim().ifEmpty { room.id }
+    }
 
     private fun fullNameOf(room: RoomInfo): String =
         room.fullName.trim().ifEmpty { room.id }

@@ -325,9 +325,11 @@ class FeishuSync(
     }
 
     /**
-     * 拉一次列清单，把缺的列补上，返回「列名 → field_id」。
+     * 拉一次列清单，把缺的列补上，返回这次可写的列名集合。
      *
-     * 用 field_id 而不是列名写记录：用户改列名（`2501` → `高一1班`）时不会写失败。
+     * 写记录用**列名**：飞书的 `batch_create` / `batch_update` 的 `fields` 只认列名，
+     * 塞 `field_id` 会报 `1254045 FieldNameNotFound`（field_id 只给字段结构接口用）。
+     * 用户改列名时按新名字找不到旧列，会补建一列新的 —— 不会写失败。
      */
     private fun ensureColumns(
         token: String,
@@ -341,11 +343,11 @@ class FeishuSync(
         // 主键列可能叫「文本」（飞书新建表时的默认第一列），也可能就是我们的「教学周」。
         // 不是「教学周」的话，写行的时候要往它里面写周号，否则主键是空的：
         // 第一行或许能建，第二行就撞"主键重复"
-        var primaryId: String? = null
+        var primaryName: String? = null
         existing.forEach {
             byName[it.name] = it.id
             byNameType[it.name] = it.type
-            if (it.primary) primaryId = it.id
+            if (it.primary) primaryName = it.name
         }
 
         // 类型被改过（比如把「完成数」改成了单选）比缺列更难查：
@@ -363,10 +365,34 @@ class FeishuSync(
             )
         }
 
+        val classNames = FeishuSheet.columnNames(input.classes)
         val wanted = FeishuSheet.FIXED_COLUMNS +
-            FeishuSheet.columnNames(input.classes).values.map {
-                FeishuColumn(it, FeishuFieldType.TEXT)
+            classNames.values.map { FeishuColumn(it, FeishuFieldType.TEXT) }
+        val wantedNames = wanted.map { it.name }.toSet()
+
+        // 1.16.0 及以前把唯一的手写班名直接当列名（高三 17 班 → 17班），表里可能已经
+        // 建过这样一列。新规则下列名带年级，原地改名复用 —— 别留下「17班」+「高三 17 班」
+        // 两列，也别丢那一列里已有的值。改名失败就照常补建新列，不能挡住同步本身。
+        input.classes.forEach { room ->
+            val newName = classNames[room.id] ?: return@forEach
+            if (newName in byName) return@forEach
+            val legacy = room.label.trim()
+            if (legacy.isEmpty() || legacy == newName || legacy in wantedNames) return@forEach
+            val legacyId = byName[legacy] ?: return@forEach
+            if (byNameType[legacy] != FeishuFieldType.TEXT.code) return@forEach
+            val renamed = runCatching {
+                withRetry() {
+                    client.renameField(token, target, legacyId, newName, FeishuFieldType.TEXT)
+                }
+            }.isSuccess
+            if (renamed) {
+                byName.remove(legacy)
+                byNameType.remove(legacy)
+                byName[newName] = legacyId
+                byNameType[newName] = FeishuFieldType.TEXT.code
             }
+        }
+
         val missing = wanted.filter { it.name !in byName }
         val created = ArrayList<String>(missing.size)
         if (missing.isNotEmpty()) {
@@ -375,24 +401,22 @@ class FeishuSync(
                 val field = withRetry() {
                     client.createField(token, target, column)
                 }
-                if (field.id.isNotEmpty()) {
-                    byName[column.name] = field.id
-                    created += column.name
-                }
+                byName[column.name] = field.id
+                created += column.name
             }
         }
-        return Columns(byName, primaryId, created)
+        return Columns(byName.keys.toSet(), primaryName, created)
     }
 
     /**
-     * 列集合 + 主键列。
+     * 列名集合 + 主键列名。
      *
-     * [primaryId] 单独拎出来是因为它可能不在 [ids] 里（列名不是「教学周」），
-     * 而每一次写行都必须给它一个非空且唯一的值。
+     * [primaryName] 单独拎出来是因为它可能不在 [names] 里（列名不是「教学周」，
+     * 比如飞书新建表默认的「文本」），而每一次写行都必须给它一个非空且唯一的值。
      */
     private data class Columns(
-        val ids: Map<String, String>,
-        val primaryId: String?,
+        val names: Set<String>,
+        val primaryName: String?,
         val created: List<String>
     )
 
@@ -451,7 +475,9 @@ class FeishuSync(
     }
 
     /**
-     * 列名 → field_id。没有 id 的列（理论上不该有）直接跳过，别写出一堆空列。
+     * 列名 → 值。**key 保持列名**，不换成 field_id：飞书写记录只认列名，
+     * 传 `fld…` 会报 `1254045 FieldNameNotFound`。表里不存在的列直接跳过，
+     * 别拿一个不存在的字段名让整行失败。
      *
      * 末尾那段是**主键兜底**：如果表的主键不是「教学周」（飞书建表时默认叫「文本」），
      * 就把周号写进主键。不写的话主键为空 —— 第一行侥幸能建，第二行开始就失败，
@@ -464,10 +490,9 @@ class FeishuSync(
     ): Map<String, Any?> {
         val out = LinkedHashMap<String, Any?>(fields.size + 1)
         fields.forEach { (name, value) ->
-            val id = columns.ids[name] ?: return@forEach
-            out[id] = value
+            if (name in columns.names) out[name] = value
         }
-        val primary = columns.primaryId
+        val primary = columns.primaryName
         if (primary != null && primary !in out) out[primary] = weekTitle
         return out
     }

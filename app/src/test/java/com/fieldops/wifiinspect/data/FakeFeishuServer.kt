@@ -201,6 +201,7 @@ internal class FakeFeishuServer {
         return when {
             request.path.endsWith("/fields") && request.method == "GET" -> fieldsPage(request)
             request.path.endsWith("/fields") && request.method == "POST" -> createField(request)
+            request.path.contains("/fields/") && request.method == "PUT" -> renameField(request)
             request.path.endsWith("/records/search") -> search(request)
             request.path.endsWith("/records/batch_create") -> batchCreate(request)
             request.path.endsWith("/records/batch_update") -> batchUpdate(request)
@@ -274,12 +275,13 @@ internal class FakeFeishuServer {
             ?.optJSONObject(0)
         val fieldName = condition?.optString("field_name").orEmpty()
         val wanted = condition?.optJSONArray("value")?.optString(0).orEmpty()
-        val columnId = fieldIdOf(fieldName)
+        // 写记录用的是**列名**（飞书只认列名），所以假飞书里 records 的 key 也是列名
+        val exists = fields.any { it.first.name == fieldName }
 
         val items = JSONArray()
-        if (columnId != null && wanted.isNotEmpty()) {
+        if (exists && wanted.isNotEmpty()) {
             records.forEach { (recordId, values) ->
-                if (values[columnId]?.toString() == wanted) {
+                if (values[fieldName]?.toString() == wanted) {
                     items.put(JSONObject().put("record_id", recordId).put("fields", JSONObject()))
                 }
             }
@@ -288,8 +290,47 @@ internal class FakeFeishuServer {
             .put("data", JSONObject().put("items", items).put("has_more", false))
     }
 
+    /** 更新列（改名）。只支持改 field_name / type，路径末尾是 field_id。 */
+    private fun renameField(request: Request): Pair<Int, JSONObject> {
+        val id = request.path.substringAfterLast('/')
+        val json = request.json()
+        val index = fields.indexOfFirst { it.second == id }
+        if (index < 0) return 200 to JSONObject().put("code", 1254044).put("msg", "FieldNotFound")
+        val (spec, _) = fields[index]
+        val newName = json.optString("field_name").ifEmpty { spec.name }
+        val newType = json.optInt("type", spec.type)
+        fields[index] = FieldSpec(newName, newType, spec.primary) to id
+        return 200 to JSONObject().put("code", 0).put(
+            "data",
+            JSONObject().put(
+                "field",
+                JSONObject().put("field_id", id).put("field_name", newName).put("type", newType)
+            )
+        )
+    }
+
+    /**
+     * 写记录（batch_create / batch_update）的 fields key 只认**列名**。
+     * 用 field_id 或不存在的列名，真飞书会报 1254045 FieldNameNotFound ——
+     * 假飞书也按这条规则校验，否则单测里传 field_id 能过、真机才炸。
+     */
+    private fun unknownFieldOf(records: JSONArray): String? {
+        for (i in 0 until records.length()) {
+            val json = records.optJSONObject(i)?.optJSONObject("fields") ?: continue
+            val keys = json.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                if (fields.none { it.first.name == key }) return key
+            }
+        }
+        return null
+    }
+
     private fun batchCreate(request: Request): Pair<Int, JSONObject> {
         val array = request.json().optJSONArray("records") ?: JSONArray()
+        unknownFieldOf(array)?.let {
+            return 200 to JSONObject().put("code", 1254045).put("msg", "FieldNameNotFound")
+        }
         val out = JSONArray()
         for (i in 0 until array.length()) {
             val fieldsJson = array.optJSONObject(i)?.optJSONObject("fields") ?: JSONObject()
@@ -303,6 +344,9 @@ internal class FakeFeishuServer {
 
     private fun batchUpdate(request: Request): Pair<Int, JSONObject> {
         val array = request.json().optJSONArray("records") ?: JSONArray()
+        unknownFieldOf(array)?.let {
+            return 200 to JSONObject().put("code", 1254045).put("msg", "FieldNameNotFound")
+        }
         val out = JSONArray()
         for (i in 0 until array.length()) {
             val item = array.optJSONObject(i) ?: continue

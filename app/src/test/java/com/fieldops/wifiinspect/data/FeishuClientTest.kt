@@ -2,6 +2,7 @@ package com.fieldops.wifiinspect.data
 
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -17,7 +18,8 @@ import org.junit.Test
  *
  * 重点盯三件只在真机上才暴露的事：
  * 1. 路径和 query 拼对没有（`/records/search?page_size=20`、`?page_token=…`）
- * 2. 写记录用的是 **field_id** 还是列名（用列名的话，用户改列名就写失败）
+ * 2. 写记录的 `fields` key 用**列名**还是 field_id（飞书只认列名，传 field_id 会报
+ *    `1254045 FieldNameNotFound`；field_id 只给字段结构接口用）
  * 3. 飞书那些数字错误码有没有翻成人话
  */
 class FeishuClientTest {
@@ -118,9 +120,9 @@ class FeishuClientTest {
     @Test
     fun `按教学周搜索会把条件发对`() {
         fake.addField("文本", 1, primary = true)
-        val weekId = fake.addField("教学周", 1)
+        fake.addField("教学周", 1)
         val recordId = "recA"
-        fake.records[recordId] = mutableMapOf(weekId to "第15周")
+        fake.records[recordId] = mutableMapOf("教学周" to "第15周")
 
         val found = client.findRecordId("t", target, "教学周", "第15周")
 
@@ -142,44 +144,75 @@ class FeishuClientTest {
 
     @Test
     fun `新建记录的报文是 records 数组包 fields`() {
-        val textId = fake.addField("文本", 1, primary = true)
+        fake.addField("文本", 1, primary = true)
+        fake.addField("完成数", 2)
+        fake.addField("同步时间", 5)
         val id = client.createRecord(
             "t",
             target,
-            linkedMapOf(textId to "第15周", "fldX" to 42, "fldY" to 1_800_000_000_000L)
+            linkedMapOf("文本" to "第15周", "完成数" to 42, "同步时间" to 1_800_000_000_000L)
         )
 
         assertTrue(id.startsWith("rec"))
         val body = fake.requestsTo("/batch_create").single().json()
         val fields = body.getJSONArray("records").getJSONObject(0).getJSONObject("fields")
-        assertEquals("第15周", fields.getString(textId))
-        assertEquals(42, fields.getInt("fldX"))
+        // key 必须保持列名：换成 field_id 飞书会回 1254045 FieldNameNotFound
+        assertEquals("第15周", fields.getString("文本"))
+        assertEquals(42, fields.getInt("完成数"))
         // 日期字段必须是数字时间戳，给字符串飞书会整行拒绝
-        assertEquals(1_800_000_000_000L, fields.getLong("fldY"))
+        assertEquals(1_800_000_000_000L, fields.getLong("同步时间"))
+    }
+
+    @Test
+    fun `用 field_id 当字段名会被飞书报 FieldNameNotFound`() {
+        val fieldId = fake.addField("教学周", 1)
+        val error = runCatching { client.createRecord("t", target, linkedMapOf(fieldId to "第15周")) }
+            .exceptionOrNull() as FeishuException
+
+        assertEquals(1254045, error.code)
+        assertEquals(FeishuException.Kind.STRUCTURE, error.kind)
+        assertFalse(error.retryable)
+        assertTrue(error.message.contains("列名"))
     }
 
     @Test
     fun `空值不写进报文`() {
         // JSONObject.put(k, null) 在 org.json 里是"删掉这个键"，
         // 所以要靠显式跳过；写一个 NULL 过去飞书会当成"清空这一格"
-        client.createRecord("t", target, linkedMapOf("fldA" to "x", "fldB" to null))
+        fake.addField("列A", 1)
+        fake.addField("列B", 1)
+        client.createRecord("t", target, linkedMapOf("列A" to "x", "列B" to null))
         val fields = fake.requestsTo("/batch_create").single().json()
             .getJSONArray("records").getJSONObject(0).getJSONObject("fields")
-        assertTrue(fields.has("fldA"))
-        assertTrue(!fields.has("fldB"))
+        assertTrue(fields.has("列A"))
+        assertTrue(!fields.has("列B"))
     }
 
     @Test
     fun `改记录要带 record_id`() {
-        val textId = fake.addField("文本", 1, primary = true)
-        val id = client.createRecord("t", target, linkedMapOf(textId to "第15周"))
+        fake.addField("文本", 1, primary = true)
+        fake.addField("完成数", 1)
+        val id = client.createRecord("t", target, linkedMapOf("文本" to "第15周"))
 
-        client.updateRecord("t", target, id, linkedMapOf(textId to "第15周", "fldZ" to "✅ 正常"))
+        client.updateRecord("t", target, id, linkedMapOf("文本" to "第15周", "完成数" to "✅ 正常"))
 
         val body = fake.requestsTo("/batch_update").last().json()
         val item = body.getJSONArray("records").getJSONObject(0)
         assertEquals(id, item.getString("record_id"))
-        assertEquals("✅ 正常", item.getJSONObject("fields").getString("fldZ"))
+        assertEquals("✅ 正常", item.getJSONObject("fields").getString("完成数"))
+    }
+
+    @Test
+    fun `给列改名走 PUT fields 路径并带上新列名和类型`() {
+        val fieldId = fake.addField("17班", 1)
+
+        client.renameField("t", target, fieldId, "高三 17 班", FeishuFieldType.TEXT)
+
+        val request = fake.requestsTo("/fields/$fieldId").single()
+        assertEquals("PUT", request.method)
+        assertEquals("高三 17 班", request.json().getString("field_name"))
+        assertEquals(1, request.json().getInt("type"))
+        assertEquals("高三 17 班", fake.fields.first { it.second == fieldId }.first.name)
     }
 
     // ---------------------------------------------------------------- 错误映射
@@ -191,6 +224,18 @@ class FeishuClientTest {
             .exceptionOrNull() as FeishuException
         assertEquals(FeishuException.Kind.STRUCTURE, error.kind)
         assertTrue(error.message.contains("列"))
+    }
+
+    @Test
+    fun `字段名不存在要说清楚是列名没对上而不是催人重试`() {
+        fake.businessError = 1254045 to "FieldNameNotFound"
+        val error = runCatching { client.updateRecord("t", target, "rec1", mapOf("旧列名" to "x")) }
+            .exceptionOrNull() as FeishuException
+        assertEquals(1254045, error.code)
+        assertEquals(FeishuException.Kind.STRUCTURE, error.kind)
+        assertFalse(error.retryable)
+        assertTrue(error.message.contains("列名"))
+        assertTrue(error.message.contains("补建"))
     }
 
     @Test

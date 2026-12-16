@@ -210,6 +210,7 @@ zip 文件名：`校名_第15周_2026-12-14至2026-12-20.zip`（按**教学周�
 - **不截屏，离屏渲染**。48 个格子在 `LazyVerticalGrid` 里滚出屏幕就被回收了，`view.draw()` 只能拿到可见那块。所以专门写了一个不用 Lazy 的版式（`ui/StatusPoster.kt`），塞进 `ComposeView` + 透明 `Dialog` 拿到窗口，再 `measure(1080px, 高度不限)` → `layout` → `draw`
 - **配色和副标题共用一份规则**（`TileLabeling.tileColors/subtitleOf/statusTextOf`）。手写 Canvas 排一千行会漂：以后改了格子颜色，图还是旧的 —— 1.8.4 刚因为「两处各写一遍」出过这种问题
 - **微信拿不到"发到指定群"的接口**。`ACTION_SEND` + `setPackage("com.tencent.mm")` 只能拉起微信的「选择聊天」，群得用户自己点。另外**微信会丢掉 `EXTRA_TEXT`**（只认图），所以文字说明只能画进图里 —— 「未完成 N 个」那行就是为此存在的
+- **失败只弹固定中文，不再漏英文**（1.16.1 起）：渲染失败 / 没权限 / 存不进去分别提示「手机内存不足…」「没有存储权限…」「图片没能生成，请再试一次」，不再拼异常原文（`ViewTreeLifecycleOwner not found …`、`open failed: EACCES …` 这些英文）。另外裸 `android.app.Dialog` 不会自动挂 `ViewTreeLifecycleOwner`，`StatusPoster.render` 显式从 Activity 取三个 owner 挂到 `ComposeView` 上（不挂的话 `setContent` 直接抛异常，图根本出不来）；Android 9 及以下点「状态图」会先申请存储权限
 
 ### 巡检小结（发工作群用，1.14.0 起）
 
@@ -242,8 +243,9 @@ zip 文件名：`校名_第15周_2026-12-14至2026-12-20.zip`（按**教学周�
 - **整行写，不按格写**：一格变了，同行那四个统计数也得跟着变，而格子是文本、飞书算不出来。所以 App 每次把整行重算一遍
 - **判定不另写一套**：格子文本直接由 `RoomVerdicts` 算 —— 界面、状态图、飞书三处必须同一个答案，否则现场会看到"手机上红、表里绿"
 - **断网不阻塞现场**：归档 / 测速 / 标记之后只往本地队列记一笔（按「周+班」去重），联网自动补写。**写成功才删队列** —— 先删后写的话，失败那次的改动会静默消失
-- **列名三级兜底**：`2501` → `高一 1 班` → `1班(高一)` → 加序号。老数据三个年级都有「1班」，直接用会让飞书建列整个失败
-- **写记录用 `field_id` 不用列名**：用户把 `2501` 改成「高一1班」也不会写失败
+- **列名三级兜底**：编码班号直接当列名（`2501`）；手写班名**一律带年级**（`高三 17 班`，1.16.1 起 —— 只写 `17班` 看不出年级，也和旁边「高三 1 班」对不上），重名退化成 `高一 1 班` → `1班(高一)` → 加序号。老数据三个年级都有「1班」，直接用会让飞书建列整个失败
+- **表里已有的旧列名原地改名**（1.16.1 起）：1.16.0 及以前把唯一的手写班名直接当列名（高三 17 班 → `17班`），再同步一次会把旧列改成 `高三 17 班`（`PUT /fields/{field_id}`，保留列和值），不会留下两列
+- **写记录用列名，不用 `field_id`**（1.16.1 修正）：飞书 `batch_create` / `batch_update` 的 `fields` 只认列名，塞 `field_id` 会报 `1254045 FieldNameNotFound`（`field_id` 只给字段结构接口用）；`1254045` 现在归到「表结构对不上」并提示再同步一次自动补建列
 - **链路兜底**：先走系统默认网络，失败再换一条已验证能上网的（流量优先）。教室 AP 常常「连上了但出不去公网」，而一个班网络坏了恰恰是它最该写进表的那一周
 
 配置一次（飞书开放平台建自建应用 → 开 `bitable:app` → **创建版本并申请发布** → 把应用加成那张表的协作者），之后头部最下面那行小字会一直告诉你状态：`飞书 · 待同步 2 条` / `飞书 · 已同步 12-14 09:12` / `飞书 · 应用没有这张表的权限（91403）…`。
@@ -270,13 +272,14 @@ zip 文件名：`校名_第15周_2026-12-14至2026-12-20.zip`（按**教学周�
 
 ## 三、怎么编译出 APK
 
-- **已经编译好了**：`apk\ClassroomInspect-1.16.0.apk`（6.9 MB，可直接装手机）。
+- **已经编译好了**：`apk\ClassroomInspect-1.16.1.apk`（6.9 MB，可直接装手机）。
 > 改完代码后，双击项目根目录的 `rebuild-apk.bat` 就会重新编译，产物在 `apk\app-release.apk`。
 
 **版本记录**
 
 | 版本 | 变更 |
 |---|---|
+| 1.16.1 | **修三处真机问题**。① **飞书列名带年级**：`FeishuSheet.columnNames` 对手写班名默认列名从 `label` 改成 `fullName`（高三 17 班 → `高三 17 班`，不再只是 `17班`），编码班号仍直接当列名；`FeishuSync.ensureColumns` 看到表里已有旧列名（`17班`）时先 `PUT /fields/{field_id}` 原地改名复用（保留列和值），改名失败就照常新建列不挡同步。② **飞书 `1254045 FieldNameNotFound`**：根因不是"没测完没数据"，是写记录 `fields` 的 key 用了 `field_id` —— 飞书记录接口只认列名（`field_id` 只给字段结构接口用）。`FeishuSync.rowValues` 改成按列名写、主键兜底也用主键列名；`1254045` 加进错误映射（`STRUCTURE`，提示表里找不到该列名、再同步会自动补建）；假飞书服务器同步按真飞书规则校验（传 `field_id` 就报 1254045）。③ **状态图固定中文提示 + 能出图**：`StatusPoster.render` 给裸 `android.app.Dialog` 里的 `ComposeView` 显式挂上 `ViewTreeLifecycleOwner` / `ViewTreeViewModelStoreOwner` / `ViewTreeSavedStateRegistryOwner`（此前 `setContent` 抛 `ViewTreeLifecycleOwner not found …`，用户只看到一串英文）；新增 `StatusImageError` / `StatusImageException`，渲染 / 保存失败只弹固定中文（内存不足 / 没有存储权限 / 图片没能生成），不再拼 `error.message`；`ImageExporter` 不再拼 `e.message`（EACCES 之类英文），Android 9 及以下点状态图先申请存储权限。新增 10 个用例（`StatusImageErrorTest` 4 / `FeishuSheetTest` +1 / `FeishuClientTest` +3 / `FeishuSyncTest` +2），总数 362 → **372** |
 | 1.16.0 | **学校预设：楼栋 / 楼层下拉 + SSID 前缀点选**（`school-meta.json`，学校列表「管理 → 预设」里设，全校共用；都是**可选快捷方式，手写照旧保留**）。① **数据**：新增 `SchoolPresetStore` 落盘 `files/schools/sN/school-meta.json`（`version` / `buildings` / `ssidPrefixes`）；老版本没有该文件读成空；`save` 先校验（`SchoolPresetRules`：楼栋 ≤16 字、前缀 ≤32 字节 UTF-8、不许控制字符、忽略大小写去重，最多 30 栋 / 12 前缀）再原子替换，不合法原文件不动；`SchoolSummary` 加 `presets` 随 `loadAll()` 读，ViewModel `reloadPresets()` 在进校 / ON_RESUME 时重读。② **设**：学校列表「管理」卡片上多「预设」→ 弹窗分两段（楼栋 / 楼层预设、SSID 前缀预设）列表逐条移除、输入框添加、错误红字，保存才落盘。③ **用**：详情页「手动设置」的楼层 / 路线分组右侧多「预设 ▾」下拉（选预设填入，输入框仍可手写）；SSID 下方出现前缀预设胶囊，点一下把前缀加到当前输入最前（已有预设前缀会被替换，裸串则前置补齐），非预设前缀 / 完整 SSID 照旧手打；「WiFi 对应表 → 逐班编辑」顶部同样有前缀胶囊（作用于最后聚焦的那一行）；「按规律设 WiFi」模板下也有（点到模板最前面，如 `HYZ-` → `HYZ-{floor}-{no}`）。新增 29 个用例（`SchoolPresetsTest` 20 / `SchoolPresetStoreTest` 9），总数 333 → **362** |
 | 1.15.0 | **WiFi 对应表（手动改 / 粘贴导入）+ 楼层 · 路线分组与按规律批量设 SSID + 自动流程被挡提示**（按用户取舍：**不做多 SSID / 前缀匹配**，一个班仍绑一个固定 SSID）。① **数据**：`room-meta.json` 升到 schema v2 —— 原来的 `rooms`（班 id → SSID）旁边并列一个 `groups`（班 id → 楼层 / 路线分组），老 v1 文件照读（`groups` 当空）、首次迁移顺手把老 `weeks/` 里的 `expectedSsid` 搬进 `rooms`；写入统一走 `update(setSsids, clearSsids, setGroups, clearGroups)`，先校验（`SsidRules`：SSID ≤ 32 字节 UTF-8、分组 ≤ 16 字）再整批原子替换，校验不过原文件一个字节不动，空 = 清除。② **手动改 SSID 三条路**：详情页网络连接卡片「本班 WiFi / 楼层分组」行 →「手动设置」弹窗（单班、可清空）；管理模式「WiFi 对应表」→「逐班编辑」多班草稿一次保存；「粘贴导入」把「教室 ↔ SSID」清单整段贴进来（`SsidTable`：空格 / Tab / 逗号 / 中文逗号 / 分号 / 冒号 / 等号都认，第三列当分组，`#` / `//` 注释与空行跳过，班号 / `2601` / `1班` / `高一1班` 都匹配，**只写「1班」同时对上两个年级时按歧义报错不瞎挑**，同班多行取最后一行并记重复，未匹配 / 无效 / 重复逐行带行号，确认后只写有效行）。③ **按楼层规律批量设 SSID**：管理模式「按规律设 WiFi」→ 选分组 → 填模板（`SsidTemplate` 占位符 `{floor}{code}{no}{n}{idx}{i}`，示例 `HYZ-{floor}-{no}`）→ 逐班「原 → 新」预览，没设分组却用 `{floor}` / 班名无数字却用 `{code}`·`{no}`·`{n}` / 未知占位符 / 超 32 字节 / **同组两个班撞同一个 SSID（两边都标错）** 一律标红不写，确认只写有效行。④ **楼层 / 路线分组视图**：`RoomGroups.sections` 按分组名里的数字自然排（`2楼` 在 `10楼` 前）、没数字的排数字后、未分组永远最后；列表上方多一排「按年级 / 按楼层 / 路线」胶囊（只有设过分组才出现），管理模式强制按年级，分组视图不提供「＋ 添加」。⑤ **自动流程提示 `AutoFlowHint`**：网络连接卡片两个开关下面多一行按现场排查顺序给原因 + 动作 —— 都关 / 没设本班 SSID（→「手动设置」）/ 缺「附近的设备」权限（→「去授权」）/ 连的是别的班（→「连接本班 WiFi」）/ 连上却读不到 SSID（定位权限 →「授予权限」、定位关 →「打开定位」、ROM 屏蔽只说明）/ 系统低于 Android 10 / 自动测速关着 / 已测完归档会跳过；历史周、正在测、正在连时不提示。新增 **60** 个用例（`SsidRulesTest` 5 / `RoomGroupsTest` 7 / `SsidTableTest` 10 / `SsidTemplateTest` 10 / `AutoFlowHintTest` 20 / `RoomMetaStoreTest` 8），总数 273 → **333** |
 | 1.14.0 | **进班自动测速并归档 + 巡检小结可复制 + 同一周导出覆盖同一份文件**。① 自动测速归档：连上本班 WiFi 后自动开始测速，测完自动把网络测试卡截图归档，开关 `auto_inspect` 默认开；判定抽成纯函数 `AutoInspectPolicy`（已测已归档不重测、只归档未测的单测速不覆盖图、只测过没截图的不重测直接归档、连的不是本班 WiFi / 没绑 SSID / 历史周 / 开关关 / 忙 都不动手），归档请求经 `autoArchiveRoomId` 交给 `NetTestCard` 走和手动「截图归档」同一条路径（等 350ms 让表盘收起）。② 列表页新增「小结」出口：`WeeklySummary.build` 生成可直接粘到工作群的文字（完成数 / 正常 / 异常班及原因 / 待完成班），弹窗可选中、一键复制；串网用记录里的 `net.ssid` 判，每班只进一个桶。③ 导出文件名改成按周区间固定（`校名_第15周_2026-12-14至2026-12-20.zip`），Android 10+ 先按名字找旧文件再 `"wt"` 截断重写，同一周重复导出覆盖旧包不再堆 `(1)` 副本；命名抽到 `FileNames.exportZipName` 有单测。新增 `AutoInspectPolicyTest` 11 / `WeeklySummaryTest` 5 / `ExportNamingTest` 5，总数 252 → **273** |
@@ -471,17 +474,18 @@ app/src/main/java/com/fieldops/wifiinspect/
 │   ├── SsidTemplate.kt          ★ 按规律生成 SSID 的模板（{floor}{code}{no}{n}{idx}{i}）+ 逐班校验，纯函数
 │   ├── AutoFlowHint.kt          ★ 自动连 WiFi / 自动测速没动静时的原因与下一步动作，纯函数
 │   ├── ZipExporter.kt           ★ zip 打包 + 写下载目录（MediaStore / 传统路径双分支，同名覆盖一周只留一份）
-│   ├── ImageExporter.kt         状态图落相册（MediaStore.Images / 传统 Pictures 双分支）
+│   ├── ImageExporter.kt         状态图落相册（MediaStore.Images / 传统 Pictures 双分支；失败只抛固定中文 StatusImageException）
+│   ├── StatusImageError.kt      ★ 状态图失败 → 固定中文提示语（绝不漏英文异常原文），纯函数
 │   ├── NetProbe.kt              ★ 网络探测：TCP 延时 → 204 连通 → Range 下载（全部可绑定到指定 Network）
 │   ├── WifiConnector.kt         ★ WiFi 连接：WifiNetworkSpecifier + requestNetwork，连接状态是进程级的
 │   ├── WifiStateHelper.kt       读当前 WiFi 连接状态与 SSID（含定位权限的降级处理）
 │   ├── TestAppPrefs.kt          记住第三方测试 App / 界面，列出可启动应用与 Activity
 │   ├── FeishuLink.kt            飞书链接解析（/base/…?table=… 或知识库 /wiki/…?table=…），拒绝电子表格 / 文档链接
-│   ├── FeishuSheet.kt           ★ 飞书那一行写什么：格内文本、列名兜底、统计数、明细截断（纯函数）
+│   ├── FeishuSheet.kt           ★ 飞书那一行写什么：格内文本、列名（编码直接当列名 / 手写班名带年级 / 重名兜底）、统计数、明细截断（纯函数）
 │   ├── FeishuQueue.kt           待同步队列（按周+班去重）+ 周号→record_id 缓存，原子落盘
 │   ├── FeishuConfig.kt          凭证 / 绑定 / token / 上次同步时间（KeyValueStore 抽象，可单测）
-│   ├── FeishuClient.kt          ★ 唯一碰飞书 HTTP 的一层：token、wiki get_node、fields、search、batch_*，错误码翻人话
-│   └── FeishuSync.kt            ★ 同步编排：换知识库链路的 token → 补列 → 找行 → 整行写 → 成功才删队列，退避重试
+│   ├── FeishuClient.kt          ★ 唯一碰飞书 HTTP 的一层：token、wiki get_node、fields（建列 / 改名）、search、batch_*，错误码翻人话（含 1254045）
+│   └── FeishuSync.kt            ★ 同步编排：换知识库链路的 token → 补列（旧列名原地改名）→ 找行 → 整行按列名写 → 成功才删队列，退避重试
 ├── ui/
 │   ├── AppRoot.kt               学校层：读注册表、加/改名/移除，选中的学校交给 SchoolApp
 │   ├── SchoolListScreen.kt      学校列表页（卡片 + 管理 + 添加对话框 + 管理里「预设」入口）
@@ -489,7 +493,7 @@ app/src/main/java/com/fieldops/wifiinspect/
 │   ├── SchoolPickerSheet.kt     校内切学校弹层（标题 ▾ 点开）
 │   ├── InspectionViewModel.kt   唯一状态持有者，**一所学校一个**（factory + key 绑定）
 │   ├── RoomListScreen.kt        班级列表（年级分组网格 + 管理模式 + 八档配色 + 班号编码 / 年级管理入口 + 楼层·路线分组视图 + WiFi 对应表 / 按规律设 WiFi 入口）
-│   ├── StatusPoster.kt          ★ 状态图：非 Lazy 版式 + 离屏渲染成 Bitmap（发微信群）
+│   ├── StatusPoster.kt          ★ 状态图：非 Lazy 版式 + 离屏渲染成 Bitmap（发微信群；显式挂 ViewTree owner + 固定中文失败文案）
 │   ├── RoomDetailScreen.kt      单班级巡检页（+ 手动设置 WiFi / 分组 + 自动流程提示行 + 楼栋预设下拉 / 前缀胶囊）
 │   ├── SsidSetupDialogs.kt      弹窗：WiFi 对应表（逐班编辑 / 粘贴导入，逐班编辑带前缀胶囊）+ 按规律设 WiFi（选分组 → 模板（带前缀胶囊）→ 预览）
 │   ├── ClassPickerSheet.kt      班级快速切换弹层（48 格 + 当前班居中反白）

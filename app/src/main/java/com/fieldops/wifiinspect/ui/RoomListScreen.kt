@@ -138,31 +138,6 @@ fun RoomListScreen(
     var showSsidTable by remember { mutableStateOf(false) }
     var showSsidRule by remember { mutableStateOf(false) }
 
-    // 「全部完成」只在**刚刚变成**全完成的那一刻提示一次。
-    //
-    // 三个条件缺一不可：
-    // - 上一次的快照必须已经加载过（`previous` 从 -1 起），否则刚打开 App 看上周
-    //   数据时，一进来就弹"全部完成，要发状态图吗"，很莫名其妙
-    // - 上一次还没完成（`previous < total`），否则每次重组都会再弹
-    // - 只看本周：历史周是只读的，进去翻一下不该被打扰
-    var previousDone by remember(state.week) { mutableIntStateOf(-1) }
-    LaunchedEffect(state.week, state.doneCount, state.totalCount) {
-        val previous = previousDone
-        previousDone = state.doneCount
-        val total = state.totalCount
-        val justFinished = previous in 0 until total &&
-            state.doneCount == total &&
-            state.isCurrentWeek &&
-            !state.loading
-        if (!justFinished) return@LaunchedEffect
-        val action = snackbarHostState.showSnackbar(
-            message = "$total 个班全部完成，发一张状态图到群里？",
-            actionLabel = "生成",
-            withDismissAction = true
-        )
-        if (action == SnackbarResult.ActionPerformed) onPostStatus()
-    }
-
     // Android 9 及以下写公共下载目录需要存储权限；Android 10+ 走 MediaStore 免权限
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -187,6 +162,56 @@ fun RoomListScreen(
         }
     }
 
+    // 状态图也要落相册，同样要权限 —— 以前漏了这一步，Android 9 及以下点「状态图」
+    // 直接抛 EACCES，用户看到的是一句英文
+    val statusPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            onPostStatus()
+        } else {
+            Toast.makeText(context, "没有存储权限，无法把状态图存进相册", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    val handlePostStatus: () -> Unit = {
+        val needPermission = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ) != PackageManager.PERMISSION_GRANTED
+        if (needPermission) {
+            statusPermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        } else {
+            onPostStatus()
+        }
+    }
+
+    // 「全部完成」只在**刚刚变成**全完成的那一刻提示一次。
+    //
+    // 三个条件缺一不可：
+    // - 上一次的快照必须已经加载过（`previous` 从 -1 起），否则刚打开 App 看上周
+    //   数据时，一进来就弹"全部完成，要发状态图吗"，很莫名其妙
+    // - 上一次还没完成（`previous < total`），否则每次重组都会再弹
+    // - 只看本周：历史周是只读的，进去翻一下不该被打扰
+    var previousDone by remember(state.week) { mutableIntStateOf(-1) }
+    LaunchedEffect(state.week, state.doneCount, state.totalCount) {
+        val previous = previousDone
+        previousDone = state.doneCount
+        val total = state.totalCount
+        val justFinished = previous in 0 until total &&
+            state.doneCount == total &&
+            state.isCurrentWeek &&
+            !state.loading
+        if (!justFinished) return@LaunchedEffect
+        val action = snackbarHostState.showSnackbar(
+            message = "$total 个班全部完成，发一张状态图到群里？",
+            actionLabel = "生成",
+            withDismissAction = true
+        )
+        if (action == SnackbarResult.ActionPerformed) handlePostStatus()
+    }
+
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Column(Modifier.fillMaxSize()) {
             ListHeader(
@@ -194,7 +219,7 @@ fun RoomListScreen(
                 manageMode = manageMode,
                 onToggleManage = { manageMode = !manageMode },
                 onExport = handleExport,
-                onPostStatus = onPostStatus,
+                onPostStatus = handlePostStatus,
                 onSummary = {
                     summaryText = WeeklySummary.build(
                         schoolName = state.school,

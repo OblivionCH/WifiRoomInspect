@@ -173,6 +173,23 @@ class FeishuSheetTest {
     }
 
     @Test
+    fun `没迁移的手写班名列名要带上年级`() {
+        // 高三新加的 17 班（老数据写法，没有编码）：列名只写 17班 的话，
+        // 表里看不出是哪个年级，也和旁边「高三 1 班」的写法对不上
+        val classes = listOf(
+            room("高一", "1班", "G1-01"),
+            room("高三", "1班", "G3-01"),
+            room("高三", "17班", "G3-17"),
+            room("高二", "实验班", "G2-99")
+        )
+        val names = FeishuSheet.columnNames(classes)
+        assertEquals("高三 17 班", names["G3-17"])
+        assertEquals("高二 实验班", names["G2-99"])
+        assertEquals("高一 1 班", names["G1-01"])
+        assertEquals("高三 1 班", names["G3-01"])
+    }
+
+    @Test
     fun `同年级同班号也能分出列来`() {
         val classes = listOf(
             room("高一", "1班", "G1-01"),

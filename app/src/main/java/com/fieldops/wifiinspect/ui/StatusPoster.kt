@@ -2,6 +2,7 @@ package com.fieldops.wifiinspect.ui
 
 import android.app.Dialog
 import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.ColorDrawable
@@ -39,13 +40,21 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.setViewTreeLifecycleOwner
+import androidx.lifecycle.setViewTreeViewModelStoreOwner
+import androidx.savedstate.SavedStateRegistryOwner
+import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.fieldops.wifiinspect.data.RoomInfo
 import com.fieldops.wifiinspect.data.RoomRecord
+import com.fieldops.wifiinspect.data.StatusImageError
+import com.fieldops.wifiinspect.data.StatusImageException
 import com.fieldops.wifiinspect.data.StatusReport
 import com.fieldops.wifiinspect.ui.theme.WifiInspectTheme
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.io.IOException
 
 /**
  * 班级列表的状态图：把「这一周每个班是绿是黄是白」画成一张**可以脱离 App 独立成立**的图，
@@ -98,10 +107,13 @@ internal object StatusPoster {
     suspend fun render(host: Context, state: InspectionUiState): Bitmap =
         withContext(Dispatchers.Main) {
             val stamp = StatusReport.stamp(System.currentTimeMillis())
+            val owner = findOwner(host)
+                ?: throw StatusImageException("无法在界面上生成状态图，请回到 App 主界面后再点「状态图」")
             val view = ComposeView(host).apply {
                 setViewCompositionStrategy(
                     ViewCompositionStrategy.DisposeOnDetachedFromWindowOrReleasedFromPool
                 )
+                attachViewTreeOwners(this, owner)
                 setContent {
                     CompositionLocalProvider(LocalDensity provides Density(DENSITY, 1f)) {
                         // 强制浅色：这张图要进微信群、可能被转发或打印。
@@ -116,13 +128,21 @@ internal object StatusPoster {
 
             // Theme_Translucent_NoTitleBar：这个窗口纯粹是"让 composition 活起来"的，
             // 不需要标题栏、不需要背景、也不该带系统的浮窗装饰
-            val dialog = Dialog(host, android.R.style.Theme_Translucent_NoTitleBar).apply {
-                requestWindowFeature(Window.FEATURE_NO_TITLE)
-                setContentView(view)
-                setCancelable(false)
-                window?.setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
+            val dialog = try {
+                Dialog(host, android.R.style.Theme_Translucent_NoTitleBar).apply {
+                    requestWindowFeature(Window.FEATURE_NO_TITLE)
+                    setContentView(view)
+                    setCancelable(false)
+                    window?.setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
+                }
+            } catch (e: Exception) {
+                throw StatusImageException("无法在界面上生成状态图，请回到 App 主界面后再点「状态图」")
             }
-            dialog.show()
+            try {
+                dialog.show()
+            } catch (e: Exception) {
+                throw StatusImageException("无法在界面上生成状态图，请回到 App 主界面后再点「状态图」")
+            }
             // 一次性把"不许看见、不许摸、不许抢焦点"设全：
             // - alpha = 0：这张图绝不能让人看见闪一下
             // - NOT_TOUCHABLE / NOT_FOCUSABLE：它在屏幕上占了几帧，不能让这几帧里的
@@ -147,21 +167,65 @@ internal object StatusPoster {
                     View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
                 )
                 val heightPx = view.measuredHeight
-                if (heightPx <= 0) throw IOException("状态图排版失败（高度为 0）")
+                if (heightPx <= 0) throw StatusImageException("状态图排版失败，请回到本周列表后再试一次")
                 view.layout(0, 0, widthPx, heightPx)
 
-                val bitmap = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
+                val bitmap = try {
+                    Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
+                } catch (e: OutOfMemoryError) {
+                    throw StatusImageException(StatusImageError.OUT_OF_MEMORY)
+                } catch (e: IllegalArgumentException) {
+                    throw StatusImageException("状态图尺寸异常，请减少显示的班级后再试")
+                }
                 val canvas = Canvas(bitmap)
                 // 先铺白底：PNG 带透明通道的话，微信里透明处会变黑
                 canvas.drawColor(android.graphics.Color.WHITE)
                 view.draw(canvas)
                 bitmap
+            } catch (e: StatusImageException) {
+                throw e
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: OutOfMemoryError) {
+                throw StatusImageException(StatusImageError.OUT_OF_MEMORY)
+            } catch (e: Exception) {
+                // 原本这里会把异常原文（英文）一路拼进「生成状态图失败：…」
+                throw StatusImageException("绘制状态图时出错，请再试一次")
             } finally {
                 // 一定要收掉：这个 Dialog 在屏幕上是不可见的，漏了没人会发现，
                 // 但会一直吃掉一份 composition 和 window
                 runCatching { dialog.dismiss() }
             }
         }
+
+    /**
+     * 挂上 ViewTree 的三个 owner —— **这一步是必须的，不是可选装饰**。
+     *
+     * 裸 `android.app.Dialog` 的 window 不会像 Compose 自己的 `Dialog` 那样自动给
+     * decor 挂 `ViewTreeLifecycleOwner`。没有它，`ComposeView.setContent` 在第一次
+     * attach 时就抛 `IllegalStateException: ViewTreeLifecycleOwner not found from …`
+     * —— 整张状态图从来出不来，用户只看到一串英文。三个 owner 全部取自传进来的
+     * Activity（`host`），不新建生命周期，也不缓存，不会泄漏。
+     */
+    private fun attachViewTreeOwners(view: View, owner: Context) {
+        val lifecycleOwner = owner as? LifecycleOwner
+            ?: throw StatusImageException("无法在界面上生成状态图，请回到 App 主界面后再点「状态图」")
+        view.setViewTreeLifecycleOwner(lifecycleOwner)
+        (owner as? ViewModelStoreOwner)?.let { view.setViewTreeViewModelStoreOwner(it) }
+        (owner as? SavedStateRegistryOwner)?.let { view.setViewTreeSavedStateRegistryOwner(it) }
+    }
+
+    /** 从 Context / ContextWrapper 链上找带生命周期的那个（Activity）。 */
+    private fun findOwner(context: Context): Context? {
+        var current: Context? = context
+        var depth = 0
+        while (current != null && depth < 10) {
+            if (current is LifecycleOwner) return current
+            current = (current as? ContextWrapper)?.baseContext
+            depth++
+        }
+        return null
+    }
 
     /**
      * 等 composition 建完并完成首次 layout。

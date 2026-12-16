@@ -45,6 +45,7 @@ import com.fieldops.wifiinspect.data.SchoolEntry
 import com.fieldops.wifiinspect.data.SchoolStore
 import com.fieldops.wifiinspect.data.ShotRecord
 import com.fieldops.wifiinspect.data.SsidRules
+import com.fieldops.wifiinspect.data.StatusImageError
 import com.fieldops.wifiinspect.data.StatusReport
 import com.fieldops.wifiinspect.data.TermAnchor
 import com.fieldops.wifiinspect.data.TermCalendar
@@ -1471,8 +1472,13 @@ class InspectionViewModel(
                     )
                 }
             }.onFailure { error ->
+                // 固定中文提示语：异常原文可能是英文（ViewTreeLifecycleOwner not found /
+                // open failed: EACCES …），用户看不懂。分类与文案见 StatusImageError
                 _state.update {
-                    it.copy(busy = false, message = "生成状态图失败：${error.message}")
+                    it.copy(
+                        busy = false,
+                        message = "生成状态图失败：${StatusImageError.messageOf(error)}"
+                    )
                 }
             }
         }

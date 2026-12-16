@@ -115,9 +115,6 @@ class FeishuSyncTest {
         fake.requestsTo("/batch_create").first().json()
             .getJSONArray("records").getJSONObject(0).getJSONObject("fields")
 
-    private fun fieldId(name: String): String =
-        requireNotNull(fake.fieldIdOf(name)) { "假飞书里没有「$name」这一列" }
-
     // ---------------------------------------------------------------- 首次同步
 
     @Test
@@ -132,22 +129,24 @@ class FeishuSyncTest {
         assertEquals(14, report.createdColumns.size)
 
         val fields = createdFields()
-        assertEquals("第15周", fields.getString(fieldId(FeishuSheet.COL_WEEK)))
-        assertEquals("12-07 ~ 12-13", fields.getString(fieldId(FeishuSheet.COL_RANGE)))
-        assertEquals(4, fields.getInt(fieldId(FeishuSheet.COL_EXPECTED)))
-        assertEquals(1, fields.getInt(fieldId(FeishuSheet.COL_DONE)))
-        assertEquals(1, fields.getInt(fieldId(FeishuSheet.COL_ABNORMAL)))
-        assertEquals(1, fields.getInt(fieldId(FeishuSheet.COL_NO_SIGNAL)))
-        assertEquals(1, fields.getInt(fieldId(FeishuSheet.COL_NOT_TESTED)))
-        assertEquals("2502 连不上；2503 无信号", fields.getString(fieldId(FeishuSheet.COL_DETAIL)))
-        assertTrue(fields.getLong(fieldId(FeishuSheet.COL_WEEK_START)) > 0L)
+        assertEquals("第15周", fields.getString(FeishuSheet.COL_WEEK))
+        assertEquals("12-07 ~ 12-13", fields.getString(FeishuSheet.COL_RANGE))
+        assertEquals(4, fields.getInt(FeishuSheet.COL_EXPECTED))
+        assertEquals(1, fields.getInt(FeishuSheet.COL_DONE))
+        assertEquals(1, fields.getInt(FeishuSheet.COL_ABNORMAL))
+        assertEquals(1, fields.getInt(FeishuSheet.COL_NO_SIGNAL))
+        assertEquals(1, fields.getInt(FeishuSheet.COL_NOT_TESTED))
+        assertEquals("2502 连不上；2503 无信号", fields.getString(FeishuSheet.COL_DETAIL))
+        assertTrue(fields.getLong(FeishuSheet.COL_WEEK_START) > 0L)
 
         // 格子
-        assertEquals("✅ 正常 · HYZ-2501", fields.getString(fieldId("2501")))
-        assertEquals("❌ 连不上 · HYZ-2502", fields.getString(fieldId("2502")))
-        assertEquals("📵 无信号", fields.getString(fieldId("2503")))
+        assertEquals("✅ 正常 · HYZ-2501", fields.getString("2501"))
+        assertEquals("❌ 连不上 · HYZ-2502", fields.getString("2502"))
+        assertEquals("📵 无信号", fields.getString("2503"))
         // 未测格写空串（不是漏写）：漏写的话上一次的值会留在那里
-        assertEquals("", fields.getString(fieldId("2504")))
+        assertEquals("", fields.getString("2504"))
+        // 报文的 key 全是列名，没有任何 fld… 的 field_id
+        assertTrue(fields.keys().asSequence().none { it.startsWith("fld") })
     }
 
     @Test
@@ -157,7 +156,7 @@ class FeishuSyncTest {
 
         val fields = createdFields()
         // 这一条是 1.11.0 后期才补的：不写主键，第二行起 batch_create 会失败
-        assertEquals("第15周", fields.getString(fieldId(textField)))
+        assertEquals("第15周", fields.getString(textField))
     }
 
     @Test
@@ -182,6 +181,54 @@ class FeishuSyncTest {
         // token 有 2 小时缓存、列集合在同一次 flush 里复用 —— 否则 20 周就是 20 次无效请求
         assertEquals(1, fake.requestsTo("tenant_access_token").size)
         assertEquals(1, fake.requestsTo("/fields").count { it.method == "GET" } + 0)
+    }
+
+    @Test
+    fun `旧版建出来的 17班 列会原地改名成 高三 17 班`() {
+        // 1.16.0 及以前：唯一的手写班名直接当列名，高三新加的 17 班在表里叫「17班」，
+        // 看不出年级，也和旁边的「高三 1 班」对不上。新规则下列名带年级；
+        // 表里已经有的旧列原地改名复用，别留下「17班」+「高三 17 班」两列。
+        val legacyClasses = listOf(
+            RoomInfo("高一", "1班", "G1-01"),
+            RoomInfo("高三", "1班", "G3-01"),
+            RoomInfo("高三", "17班", "G3-17")
+        )
+        val legacyId = fake.addField("17班", 1)
+        val legacySync = FeishuSync("s1", config, FeishuClient(null, fake.baseUrl), queue, index) { weekNo ->
+            FeishuWeekInput(weekNo, monday.plusWeeks((weekNo - 15).toLong()), legacyClasses, emptyMap())
+        }
+        queue.append(15, "G3-17")
+
+        val report = legacySync.flush()
+
+        assertEquals(listOf(15), report.synced)
+        assertNull(report.error)
+        assertEquals(1, fake.fields.count { it.first.name == "高三 17 班" })
+        assertEquals(0, fake.fields.count { it.first.name == "17班" })
+        assertEquals("高三 17 班", fake.fields.first { it.second == legacyId }.first.name)
+        // 写进去的 key 是改名后的列名；两个重名 1 班 仍按老规矩带年级
+        val fields = createdFields()
+        assertTrue(fields.has("高三 17 班"))
+        assertTrue(fields.has("高一 1 班"))
+        assertTrue(fields.has("高三 1 班"))
+        // 固定 10 列 + 2 个新建班列（17班 是改名来的，不算新建）
+        assertEquals(12, report.createdColumns.size)
+    }
+
+    @Test
+    fun `表里没有旧列时按新规则建出带年级的列名`() {
+        val classes = listOf(RoomInfo("高三", "17班", "G3-17"))
+        val freshSync = FeishuSync("s1", config, FeishuClient(null, fake.baseUrl), queue, index) { weekNo ->
+            FeishuWeekInput(weekNo, monday.plusWeeks((weekNo - 15).toLong()), classes, emptyMap())
+        }
+        queue.append(15, "G3-17")
+
+        val report = freshSync.flush()
+
+        assertEquals(listOf(15), report.synced)
+        assertNull(report.error)
+        assertTrue(fake.fields.any { it.first.name == "高三 17 班" })
+        assertTrue(fake.fields.none { it.first.name == "17班" })
     }
 
     // ---------------------------------------------------------------- 再次同步
@@ -270,7 +317,7 @@ class FeishuSyncTest {
         assertEquals(listOf(16), report.synced)
         assertEquals(1, fake.records.size)
         assertEquals(0, queue.pendingCount())
-        assertEquals("第16周", createdFields().getString(fieldId(FeishuSheet.COL_WEEK)))
+        assertEquals("第16周", createdFields().getString(FeishuSheet.COL_WEEK))
     }
 
     @Test
@@ -422,9 +469,9 @@ class FeishuSyncTest {
         assertEquals(3, fake.records.size)
         // 只写身份列，不写统计数 —— 还没到的那一周不能显示「未测 48」
         val first = fake.records.values.first()
-        assertNull(first[fieldId(FeishuSheet.COL_NOT_TESTED)])
-        assertNull(first[fieldId(FeishuSheet.COL_DONE)])
-        assertNotNull(first[fieldId(FeishuSheet.COL_EXPECTED)])
+        assertNull(first[FeishuSheet.COL_NOT_TESTED])
+        assertNull(first[FeishuSheet.COL_DONE])
+        assertNotNull(first[FeishuSheet.COL_EXPECTED])
 
         // 再跑一遍不会重复建
         val again = sync.initWeeks(count = 3)

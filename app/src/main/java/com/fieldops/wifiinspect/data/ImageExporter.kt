@@ -1,7 +1,9 @@
 package com.fieldops.wifiinspect.data
 
+import android.Manifest
 import android.content.ContentValues
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.media.MediaScannerConnection
 import android.net.Uri
@@ -40,7 +42,8 @@ object ImageExporter {
     )
 
     /**
-     * 落盘。失败抛 [IOException]，消息可以直接进 Snackbar。
+     * 落盘。失败抛 [StatusImageException]，**消息是固定中文、可以直接进 Snackbar** ——
+     * 不把 EACCES / ENOSPC 这些英文原文拼进去。
      */
     fun savePng(context: Context, bitmap: Bitmap, displayName: String): Result {
         val name = FileNames.part(displayName.substringBeforeLast('.'))
@@ -65,19 +68,23 @@ object ImageExporter {
             put(MediaStore.Images.Media.IS_PENDING, 1)
         }
         val collection = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        val uri = resolver.insert(collection, values)
-            ?: throw IOException("无法在相册目录创建文件，请检查存储空间")
+        val uri = try {
+            resolver.insert(collection, values)
+        } catch (e: Exception) {
+            throw StatusImageException(writeErrorOf(e))
+        } ?: throw StatusImageException("无法在相册里创建文件，请检查剩余存储空间")
 
         try {
-            val output = resolver.openOutputStream(uri) ?: throw IOException("无法写入相册目录")
+            val output = resolver.openOutputStream(uri)
+                ?: throw StatusImageException("无法写入相册文件，请检查剩余存储空间")
             output.use { out ->
                 if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
-                    throw IOException("图片编码失败")
+                    throw StatusImageException("图片编码失败，请重试")
                 }
             }
         } catch (e: Exception) {
             runCatching { resolver.delete(uri, null, null) }
-            throw IOException("保存状态图失败：${e.message}", e)
+            throw StatusImageException(writeErrorOf(e))
         }
 
         values.clear()
@@ -95,27 +102,36 @@ object ImageExporter {
 
     /** Android 9 及以下：直接写公共 Pictures 目录，然后通知相册扫一下。 */
     private fun saveToLegacyPictures(context: Context, bitmap: Bitmap, fileName: String): Result {
+        // 先查权限再写：不查的话 FileOutputStream 抛的是
+        // 「open failed: EACCES (Permission denied)」，用户看不懂是权限问题
+        if (context.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            throw StatusImageException("没有存储权限，请在系统设置里允许本应用访问存储后再试")
+        }
         val dir = File(
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
             SUB_DIR
         )
-        if (!dir.exists() && !dir.mkdirs()) throw IOException("无法创建目录：${dir.absolutePath}")
+        if (!dir.exists() && !dir.mkdirs()) {
+            throw StatusImageException("无法创建相册目录，请检查存储权限和剩余空间")
+        }
 
         // 这里没有 MediaStore 帮忙去重，同名会直接覆盖上一张 —— 手动让开
         val target = uniqueFile(dir, fileName)
         try {
             FileOutputStream(target).use { out ->
                 if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
-                    throw IOException("图片编码失败")
+                    throw StatusImageException("图片编码失败，请重试")
                 }
             }
         } catch (e: Exception) {
             target.delete()
-            throw IOException("保存状态图失败：${e.message}", e)
+            throw StatusImageException(writeErrorOf(e))
         }
         if (target.length() <= 0L) {
             target.delete()
-            throw IOException("生成的图片为空")
+            throw StatusImageException("生成的图片是空文件，请重试")
         }
 
         // 不扫的话，相册和微信的「最近照片」都看不到这张图
@@ -128,6 +144,17 @@ object ImageExporter {
             uri = null,
             sizeBytes = target.length()
         )
+    }
+
+    /**
+     * 写盘失败 → 固定中文。绝不把 `e.message` 拼进去（FileNotFoundException 的原文
+     * 就是 `open failed: EACCES (Permission denied)` 这种英文）。
+     */
+    private fun writeErrorOf(e: Exception): String = when (e) {
+        is StatusImageException -> e.message ?: StatusImageError.FALLBACK
+        is SecurityException -> "没有存储权限，请在系统设置里允许本应用访问存储后再试"
+        is IOException -> "写入相册失败，请检查剩余存储空间"
+        else -> StatusImageError.FALLBACK
     }
 
     private fun uniqueFile(dir: File, fileName: String): File {
