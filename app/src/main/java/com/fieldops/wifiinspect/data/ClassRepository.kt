@@ -157,22 +157,39 @@ class ClassRepository(private val file: File) {
     }
 
     /**
-     * 把一批班号的编码换掉（迁移用），**id 一个都不动**。
+     * 把一批班号 / 人工年级换掉（批量整理用），**id 一个都不动**。
+     *
+     * [changes] 是 id → 新班号；[grades] 是 id → 新的人工年级（可缺省 = 跟随编码推演）。
+     * 1.20.0 起支持「编码 → 手写班名」：`changes` 给「1班」、`grades` 给推出来的年级，
+     * 这样显示形式换了，年级归属留在原地，不会全班掉进「未分组」。
+     * 也支持「只改年级、不改班号」（手写班批量移入另一个年级）。
      *
      * 返回实际改了几条。纯按 id 定位，找不到的静默跳过 —— 调用方给的是预览结果，
      * 中间要是有人删了班，不该整批失败。
      */
     @Synchronized
-    fun applyCodes(changes: Map<String, String>, today: LocalDate = LocalDate.now()): List<RoomInfo> {
-        if (changes.isEmpty()) return load(today)
+    fun applyCodes(
+        changes: Map<String, String>,
+        grades: Map<String, String?> = emptyMap(),
+        today: LocalDate = LocalDate.now()
+    ): List<RoomInfo> {
+        if (changes.isEmpty() && grades.isEmpty()) return load(today)
         val sheet = readSheet()
         var touched = false
         sheet.entries.forEachIndexed { index, entry ->
-            val newCode = changes[entry.id]?.trim()?.takeIf { it.isNotEmpty() } ?: return@forEachIndexed
-            if (newCode == entry.code) return@forEachIndexed
-            // 换成编码班号就意味着"年级由编码决定"，人工年级要清掉，
+            val hasGrade = grades.containsKey(entry.id)
+            val newCode = changes[entry.id]?.trim()?.takeIf { it.isNotEmpty() }
+            if (newCode == null && !hasGrade) return@forEachIndexed
+            // 编码班号意味着"年级由编码决定"：没显式给人工年级时清掉旧提示，
             // 否则编码和人工值会一直打架，而且下次开年也不滚
-            sheet.entries[index] = entry.copy(code = newCode, grade = null)
+            val grade = if (hasGrade) {
+                grades[entry.id]?.trim()?.takeIf { it.isNotEmpty() }
+            } else {
+                null
+            }
+            val code = newCode ?: entry.code
+            if (code == entry.code && grade == entry.grade) return@forEachIndexed
+            sheet.entries[index] = entry.copy(code = code, grade = grade)
             touched = true
         }
         if (touched) writeSheet(sheet)

@@ -290,9 +290,10 @@ private fun SchoolApp(
                 showCalendar = true
             },
             onBackToCurrentWeek = vm::backToCurrentWeek,
-            onPreviewCodes = vm::previewCodes,
+            onPreviewCodes = { direction -> vm.previewCodes(direction) },
             onApplyCodes = vm::applyCodePlan,
             onDismissCodes = vm::dismissCodePlan,
+            onApplyMigration = { plan, message -> vm.applyMigration(plan, message) },
             onOpenSchoolPicker = { showSchoolPicker = true },
             onOpenFeishu = { showFeishu = true },
             onApplyMeta = { patch, note -> vm.applyRoomMeta(patch, note) }

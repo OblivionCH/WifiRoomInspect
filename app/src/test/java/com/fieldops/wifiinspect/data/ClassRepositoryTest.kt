@@ -210,7 +210,7 @@ class ClassRepositoryTest {
         val repo = ClassRepository(file)
         val today = LocalDate.of(2026, 12, 14)
         val plan = ClassMigration.plan(repo.entries(), today, repo.gradeNames())
-        val rooms = repo.applyCodes(plan.changes, today)
+        val rooms = repo.applyCodes(plan.changes, today = today)
 
         assertEquals("2601", rooms.single().label)
         assertEquals("G1-01", rooms.single().id)

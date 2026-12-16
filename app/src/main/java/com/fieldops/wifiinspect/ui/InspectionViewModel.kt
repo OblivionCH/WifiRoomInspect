@@ -127,12 +127,12 @@ data class InspectionUiState(
      */
     val groupMap: Map<String, String> = emptyMap(),
     /**
-     * 学校预设（1.16.0，存在 `school-meta.json`，学校列表「管理 → 预设」里改）：
-     * [buildingPresets] 是楼栋 / 楼层下拉的选项，[ssidPrefixes] 是戳一下就能填到 SSID / 模板最前的
-     * 前缀。两者都只是输入快捷方式，仍然允许手写不在预设里的值。
+     * 学校预设（1.16.0；1.20.0 起整份放这里）：存在 `school-meta.json`，学校列表「管理 → 预设」里改。
+     * [SchoolPresets.buildings] 是楼栋（其下可挂楼层 / 房间号子项），[SchoolPresets.ssidPrefixes]
+     * 是戳一下就能填到 SSID / 模板最前的前缀，两者都可选绑定（一层楼就一个前缀的学校）。
+     * 全都只是输入快捷方式，仍然允许手写不在预设里的值。
      */
-    val buildingPresets: List<String> = emptyList(),
-    val ssidPrefixes: List<String> = emptyList(),
+    val presets: SchoolPresets = SchoolPresets(),
     val busy: Boolean = false,
     val message: String? = null,
     val loadError: String? = null,
@@ -212,6 +212,12 @@ data class InspectionUiState(
 ) {
     val totalCount: Int get() = classes.size
     val doneCount: Int get() = classes.count { manifest.rooms[it.id]?.done == true }
+
+    /** 楼栋 / 路线预设快捷视图（老调用方沿用；数据都在 [presets] 里）。 */
+    val buildingPresets: List<String> get() = presets.buildings
+
+    /** SSID 前缀预设快捷视图。 */
+    val ssidPrefixes: List<String> get() = presets.ssidPrefixes
 
     /**
      * 正在看的是不是本周。
@@ -415,8 +421,7 @@ class InspectionViewModel(
                         wifi = mergeWifi(wifi),
                         ssidMap = meta.ssids,
                         groupMap = meta.groups,
-                        buildingPresets = presets.buildings,
-                        ssidPrefixes = presets.ssidPrefixes,
+                        presets = presets,
                         linkedSsid = wifiConnector.connectedSsid()
                     )
                 }
@@ -715,32 +720,39 @@ class InspectionViewModel(
         }
     }
 
-    // ---------------------------------------------------------------- 班号编码
+    // ---------------------------------------------------------------- 班号格式互转 / 批量整理
 
     /**
-     * 算一遍「老班号 → 班号编码」的转换方案，摆出来给人看。
+     * 算一遍班号格式转换方案，摆出来给人看。不改任何东西；确认后走 [applyCodePlan]。
      *
-     * 不改任何东西。用户确认后走 [applyCodePlan]。
+     * [direction]（1.20.0）：[ClassMigration.Direction.TO_CODE] 手写 → 编码（`1班` → `2601`），
+     * [ClassMigration.Direction.TO_LABEL] 编码 → 手写（`2601` → `1班`，年级钉在当前推出来的
+     * 那个年级上，不会掉进「未分组」）。
      */
-    fun previewCodes() {
+    fun previewCodes(direction: ClassMigration.Direction = ClassMigration.Direction.TO_CODE) {
+        val toCode = direction != ClassMigration.Direction.TO_LABEL
         viewModelScope.launch {
             val plan = withContext(Dispatchers.IO) {
                 runCatching {
-                    ClassMigration.plan(
-                        rooms = classRepository.entries(),
-                        today = LocalDate.now(),
-                        gradeNames = classRepository.gradeNames()
-                    )
+                    val rooms = classRepository.entries()
+                    val today = LocalDate.now()
+                    val names = classRepository.gradeNames()
+                    if (toCode) {
+                        ClassMigration.plan(rooms, today, names)
+                    } else {
+                        ClassMigration.planBack(rooms, today, names)
+                    }
                 }
             }
-            plan.onSuccess {
+            plan.onSuccess { p ->
                 _state.update { state ->
                     state.copy(
-                        codePlan = it,
-                        message = if (it.hasWork) {
-                            "${it.convertible} 个班可以转成班号编码"
-                        } else {
-                            "没有需要转的班号了"
+                        codePlan = p,
+                        message = when {
+                            p.hasWork && toCode -> "${p.convertible} 个班可以转成班号编码"
+                            p.hasWork -> "${p.convertible} 个班可以转回手写班名"
+                            toCode -> "没有需要转成编码的班了"
+                            else -> "没有需要转回手写班名的班了"
                         }
                     )
                 }
@@ -750,19 +762,37 @@ class InspectionViewModel(
         }
     }
 
-    /** 应用预览里的转换。**只改显示名，班级 id 一个都不动**（截图文件名指着它）。 */
+    /** 应用预览里的格式转换。**只改显示名 / 人工年级，班级 id 一个都不动**（截图文件名指着它）。 */
     fun applyCodePlan() {
         val plan = _state.value.codePlan ?: return
+        val message = when (plan.direction) {
+            ClassMigration.Direction.TO_LABEL -> "${plan.convertible} 个班已转回手写班名，年级保持不变"
+            else -> "${plan.convertible} 个班的班号已换成编码"
+        }
+        applyMigration(plan, message)
+    }
+
+    /**
+     * 按算好的方案落盘（1.20.0）：班号格式互转、批量移入年级都走这里。
+     *
+     * 方案是纯函数算出来的（[ClassMigration]），[message] 是成功后 Snackbar 的文案。
+     * 班级 id 不变，历史截图 / 记录 / 飞书格子不受影响。
+     */
+    fun applyMigration(plan: ClassMigration.Plan, message: String) {
+        if (!plan.hasWork) {
+            _state.update { it.copy(codePlan = null, message = "没有需要改的班") }
+            return
+        }
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching { classRepository.applyCodes(plan.changes) }
+                runCatching { classRepository.applyCodes(plan.changes, plan.grades) }
             }
             result.onSuccess { classes ->
                 _state.update {
                     it.copy(
                         classes = classes,
                         codePlan = null,
-                        message = "${plan.convertible} 个班的班号已换成编码"
+                        message = message
                     )
                 }
             }.onFailure { error ->
@@ -1062,12 +1092,7 @@ class InspectionViewModel(
             val presets = withContext(Dispatchers.IO) {
                 runCatching { presetStore.load() }.getOrDefault(SchoolPresets())
             }
-            _state.update {
-                it.copy(
-                    buildingPresets = presets.buildings,
-                    ssidPrefixes = presets.ssidPrefixes
-                )
-            }
+            _state.update { it.copy(presets = presets) }
         }
     }
 

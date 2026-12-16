@@ -239,8 +239,8 @@ private fun PickerTile(
 ) {
     val scheme = MaterialTheme.colorScheme
     val done = TileLabeling.isDone(record)
-    // 八档结论，和主页、状态图同一份判定
-    val verdict = TileLabeling.verdict(record, expectedSsid, currentSsid)
+    // 八档结论，和主页、状态图同一份判定（1.20.0：只看测速落盘的 SSID，不看当前连接）
+    val verdict = TileLabeling.verdict(record, expectedSsid)
 
     // 选中的格子直接反白（主色底 + onPrimary 字），比只描一圈边好认得多 ——
     // 48 格里找"我在哪"，扫一眼颜色就够了，不用去比描边粗细

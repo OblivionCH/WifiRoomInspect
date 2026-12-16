@@ -172,4 +172,198 @@ class SchoolPresetsTest {
         assertNull(SchoolPresetRules.activePrefix("ABC-01", listOf("HYZ-")))
         assertTrue(SchoolPresetRules.activePrefix("HYZ-", emptyList()) == null)
     }
+
+    // ---------------------------------------------------------------- 1.20.0 楼层 / 房间号
+
+    @Test
+    fun `给楼栋加楼层房间号_挂在对应楼栋下`() {
+        val base = SchoolPresets(buildings = listOf("1号楼", "2号楼"))
+        val added = SchoolPresetRules.addFloor(base, "1号楼", "  3楼 ")
+        assertNull(added.error)
+        assertEquals(listOf("3楼"), added.presets.floorsOf("1号楼"))
+        assertEquals(emptyList<String>(), added.presets.floorsOf("2号楼"))
+        val again = SchoolPresetRules.addFloor(added.presets, "1号楼", "301")
+        assertEquals(listOf("3楼", "301"), again.presets.floorsOf("1号楼"))
+    }
+
+    @Test
+    fun `楼层房间号校验_空_超长_控制字符_重复_不存在楼栋`() {
+        val base = SchoolPresets(buildings = listOf("1号楼"))
+        assertEquals("先填楼层 / 房间号", SchoolPresetRules.addFloor(base, "1号楼", "  ").error)
+        assertEquals(
+            "楼层 / 房间号最长 16 个字",
+            SchoolPresetRules.addFloor(base, "1号楼", "一二三四五六七八九十一二三四五六七").error
+        )
+        assertEquals(
+            "楼层 / 房间号里不能有控制字符",
+            SchoolPresetRules.addFloor(base, "1号楼", "3\n楼").error
+        )
+        val once = SchoolPresetRules.addFloor(base, "1号楼", "3楼").presets
+        assertEquals(
+            "「1号楼」里已经有「3楼」了",
+            SchoolPresetRules.addFloor(once, "1号楼", " 3楼 ").error
+        )
+        assertEquals("清单里没有「9号楼」这个楼栋", SchoolPresetRules.addFloor(base, "9号楼", "3楼").error)
+    }
+
+    @Test
+    fun `删除楼层和删除楼栋会清掉挂靠配置`() {
+        val base = SchoolPresets(buildings = listOf("1号楼", "2号楼"), ssidPrefixes = listOf("HYZ-"))
+        val withFloor = SchoolPresetRules.addFloor(base, "1号楼", "3楼").presets
+        val bound = SchoolPresetRules.togglePrefixBinding(withFloor, "1号楼", "HYZ-")
+        assertEquals("HYZ-", bound.prefixOf("1号楼"))
+        val floorGone = SchoolPresetRules.removeFloor(bound, "1号楼", "3楼")
+        assertTrue(floorGone.floorsByBuilding.isEmpty())
+        // 删楼层不动楼栋与前缀绑定
+        assertEquals("HYZ-", floorGone.prefixOf("1号楼"))
+        val removed = SchoolPresetRules.removeBuilding(bound, "1号楼")
+        assertEquals(listOf("2号楼"), removed.buildings)
+        assertNull(removed.prefixOf("1号楼"))
+        assertTrue(removed.prefixByBuilding.isEmpty())
+    }
+
+    @Test
+    fun `绑定前缀_再点一次解绑_点别的前缀换绑`() {
+        val base = SchoolPresets(
+            buildings = listOf("1号楼"),
+            ssidPrefixes = listOf("HYZ-", "HYX-")
+        )
+        val one = SchoolPresetRules.togglePrefixBinding(base, "1号楼", "HYZ-")
+        assertEquals("HYZ-", one.prefixOf("1号楼"))
+        val swapped = SchoolPresetRules.togglePrefixBinding(one, "1号楼", "HYX-")
+        assertEquals("HYX-", swapped.prefixOf("1号楼"))
+        val off = SchoolPresetRules.togglePrefixBinding(swapped, "1号楼", "HYX-")
+        assertNull(off.prefixOf("1号楼"))
+        // 不存在的楼栋 / 前缀不生效
+        assertEquals(base, SchoolPresetRules.togglePrefixBinding(base, "2号楼", "HYZ-"))
+        assertEquals(base, SchoolPresetRules.togglePrefixBinding(base, "1号楼", "ZZ-"))
+    }
+
+    @Test
+    fun `删除前缀会把指向它的绑定一起清掉`() {
+        val base = SchoolPresets(
+            buildings = listOf("1号楼"),
+            ssidPrefixes = listOf("HYZ-", "HYX-")
+        )
+        val bound = SchoolPresetRules.togglePrefixBinding(base, "1号楼", "HYZ-")
+        val removed = SchoolPresetRules.removePrefix(bound, "HYZ-")
+        assertEquals(listOf("HYX-"), removed.ssidPrefixes)
+        assertTrue(removed.prefixByBuilding.isEmpty())
+    }
+
+    @Test
+    fun `clean_楼层和绑定对齐到规范楼栋名_丢弃孤儿配置`() {
+        val cleaned = SchoolPresetRules.clean(
+            SchoolPresets(
+                buildings = listOf(" 1号楼 ", "2号楼"),
+                ssidPrefixes = listOf(" HYZ- "),
+                floorsByBuilding = mapOf("1号楼" to listOf(" 3楼 ", "3楼", "301"), "9号楼" to listOf("1楼")),
+                prefixByBuilding = mapOf("1号楼" to "hyz-", "9号楼" to "HYZ-", "2号楼" to "XX-")
+            )
+        )
+        assertEquals(listOf("1号楼", "2号楼"), cleaned.buildings)
+        assertEquals(mapOf("1号楼" to listOf("3楼", "301")), cleaned.floorsByBuilding)
+        assertEquals(mapOf("1号楼" to "HYZ-"), cleaned.prefixByBuilding)
+    }
+
+    @Test
+    fun `validate_楼层和绑定必须挂在已有楼栋与前缀上`() {
+        assertEquals(
+            "楼层 / 房间号挂在不存在的楼栋「9号楼」上",
+            SchoolPresetRules.validate(
+                SchoolPresets(
+                    buildings = listOf("1号楼"),
+                    floorsByBuilding = mapOf("9号楼" to listOf("3楼"))
+                )
+            )
+        )
+        assertEquals(
+            "「1号楼」的楼层 / 房间号里有重复的「3楼」",
+            SchoolPresetRules.validate(
+                SchoolPresets(
+                    buildings = listOf("1号楼"),
+                    floorsByBuilding = mapOf("1号楼" to listOf("3楼", " 3楼 "))
+                )
+            )
+        )
+        assertEquals(
+            "SSID 前缀绑在不存在的楼栋「9号楼」上",
+            SchoolPresetRules.validate(
+                SchoolPresets(
+                    buildings = listOf("1号楼"),
+                    ssidPrefixes = listOf("HYZ-"),
+                    prefixByBuilding = mapOf("9号楼" to "HYZ-")
+                )
+            )
+        )
+        assertEquals(
+            "「1号楼」绑定的前缀「XX-」不在前缀预设里",
+            SchoolPresetRules.validate(
+                SchoolPresets(
+                    buildings = listOf("1号楼"),
+                    ssidPrefixes = listOf("HYZ-"),
+                    prefixByBuilding = mapOf("1号楼" to "XX-")
+                )
+            )
+        )
+        assertNull(
+            SchoolPresetRules.validate(
+                SchoolPresets(
+                    buildings = listOf("1号楼"),
+                    ssidPrefixes = listOf("HYZ-"),
+                    floorsByBuilding = mapOf("1号楼" to listOf("3楼", "301")),
+                    prefixByBuilding = mapOf("1号楼" to "HYZ-")
+                )
+            )
+        )
+    }
+
+    // ---------------------------------------------------------------- 1.20.0 FloorPicker
+
+    private val locationPresets = SchoolPresets(
+        buildings = listOf("1号楼", "2号楼", "东楼梯"),
+        ssidPrefixes = listOf("HYZ-", "HYX-"),
+        floorsByBuilding = mapOf("1号楼" to listOf("3楼", "301")),
+        prefixByBuilding = mapOf("1号楼" to "HYZ-")
+    )
+
+    @Test
+    fun `楼层选择_拼出楼栋加楼层_没楼栋就是纯手写名`() {
+        assertEquals("1号楼 301", FloorPicker.compose("1号楼", "301"))
+        assertEquals("1号楼", FloorPicker.compose("1号楼", null))
+        assertEquals("3楼", FloorPicker.compose(null, "3楼"))
+        assertNull(FloorPicker.compose("  ", null))
+    }
+
+    @Test
+    fun `楼层选择_从已保存的分组名拆回楼栋和楼层`() {
+        assertEquals(FloorPicker.Selection("1号楼", "301"), FloorPicker.parse("1号楼 301", locationPresets))
+        assertEquals(FloorPicker.Selection("1号楼", null), FloorPicker.parse("1号楼", locationPresets))
+        // 东楼梯是楼栋预设（无楼层），只拆到楼栋
+        assertEquals(FloorPicker.Selection("东楼梯", null), FloorPicker.parse("东楼梯", locationPresets))
+        assertEquals(FloorPicker.Selection(null, null), FloorPicker.parse("手写路线A", locationPresets))
+        assertEquals(FloorPicker.Selection(null, null), FloorPicker.parse(null, locationPresets))
+        assertEquals(listOf("3楼", "301"), FloorPicker.options(locationPresets, "1号楼"))
+        assertTrue(FloorPicker.options(locationPresets, "2号楼").isEmpty())
+    }
+
+    @Test
+    fun `楼层绑定的前缀_按分组名也能找到`() {
+        assertEquals("HYZ-", FloorPicker.boundPrefix(locationPresets, "1号楼 301"))
+        assertEquals("HYZ-", FloorPicker.boundPrefix(locationPresets, "1号楼"))
+        assertNull(FloorPicker.boundPrefix(locationPresets, "2号楼"))
+        assertNull(FloorPicker.boundPrefix(locationPresets, "手写路线A"))
+        assertEquals("HYZ-{code}", FloorPicker.templateForPrefix("HYZ-"))
+    }
+
+    @Test
+    fun `选楼层带前缀_只填空值或换掉已有预设前缀_不动手写例外网络`() {
+        assertEquals("HYZ-", FloorPicker.applyBoundPrefix("", "HYZ-", listOf("HYZ-", "HYX-")))
+        assertEquals("HYZ-2501", FloorPicker.applyBoundPrefix("HYX-2501", "HYZ-", listOf("HYZ-", "HYX-")))
+        assertEquals("HYZ-2501", FloorPicker.applyBoundPrefix("HYZ-2501", "HYZ-", listOf("HYZ-", "HYX-")))
+        // 手写裸值 / 自定义名字不碰
+        assertEquals("CUSTOM-2501", FloorPicker.applyBoundPrefix("CUSTOM-2501", "HYZ-", listOf("HYZ-", "HYX-")))
+        assertEquals("2501", FloorPicker.applyBoundPrefix("2501", "HYZ-", listOf("HYZ-", "HYX-")))
+        assertNull(SchoolPresets().prefixOf("1号楼"))
+    }
 }

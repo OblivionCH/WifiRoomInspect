@@ -47,7 +47,7 @@ object RoomGroups {
         }
         val result = ArrayList<Section>(buckets.size)
         buckets.keys.filter { it != UNGROUPED }
-            .sortedWith(compareBy({ sortKey(it) }, { it }))
+            .sortedWith(ORDER)
             .forEach { name -> result += Section(name, buckets.getValue(name)) }
         buckets[UNGROUPED]?.let { result += Section(UNGROUPED, it) }
         return result
@@ -56,10 +56,32 @@ object RoomGroups {
     /** 已经用到的分组名（不含未分组），按显示顺序排好 —— 给「按规律设 WiFi」挑分组用。 */
     fun names(classes: List<RoomInfo>, groupOf: (RoomInfo) -> String?): List<String> =
         classes.mapNotNull { normalize(groupOf(it)) }.distinct()
-            .sortedWith(compareBy({ sortKey(it) }, { it }))
+            .sortedWith(ORDER)
 
-    private fun sortKey(name: String): Int =
-        FIRST_NUMBER.find(name)?.value?.toIntOrNull() ?: Int.MAX_VALUE
+    /**
+     * 自然排序键：**按名字里出现的所有数字逐段比较**（1.20.0 起）。
+     *
+     * 原来只比第一个数字，「1号楼 3楼」和「1号楼 10楼」第一段都是 1，只能退回字典序，
+     * 10楼 会排到 3楼 前面。现在比数字序列 [1,3] < [1,10]；没有数字的名字（「东楼梯」）
+     * 仍然排在所有带数字的分组之后，最后按名字兜底。
+     */
+    private val ORDER: Comparator<String> = Comparator { a, b ->
+        val na = numbersOf(a)
+        val nb = numbersOf(b)
+        val aEmpty = na.isEmpty()
+        val bEmpty = nb.isEmpty()
+        if (aEmpty != bEmpty) return@Comparator if (aEmpty) 1 else -1
+        for (i in 0 until minOf(na.size, nb.size)) {
+            val cmp = na[i].compareTo(nb[i])
+            if (cmp != 0) return@Comparator cmp
+        }
+        val sizeCmp = na.size.compareTo(nb.size)
+        if (sizeCmp != 0) return@Comparator sizeCmp
+        a.compareTo(b)
+    }
 
-    private val FIRST_NUMBER = Regex("\\d+")
+    private fun numbersOf(name: String): List<Int> =
+        NUMBER.findAll(name).mapNotNull { it.value.toIntOrNull() }.toList()
+
+    private val NUMBER = Regex("\\d+")
 }

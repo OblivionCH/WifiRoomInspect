@@ -32,10 +32,13 @@ enum class RoomVerdict(
     OFFLINE("连不上", "❌", Severity.CRITICAL),
 
     /**
-     * 网是通的，但连的不是这个班该连的 AP。
+     * 测速那一刻，连的不是这个班该连的 AP（落盘记录里的实测 SSID 与登记的应连 SSID 不符）。
      *
-     * 这是唯一会**让假数据进表**的状态：站在 2501 门口连着 2503 的 AP，
+     * 这是唯一会**让假数据进表**的状态：站在 2501 门口却连着 2503 的 AP，
      * 测出来"正常"，报告上 2501 就是绿的，实际它根本没测。比「未测」危险得多。
+     *
+     * 1.20.0 起只看**测速时落盘的 SSID**（[NetSnapshot.ssid]），不再拿"手机现在
+     * 连着谁"来判：准备测下一个班时手机本来就连着别的班的网，已测好的班不该因此变橙。
      */
     SSID_MISMATCH("串网", "🔶", Severity.WARNING),
 
@@ -86,8 +89,12 @@ object RoomVerdicts {
     /**
      * 算出结论。
      *
-     * [connectedSsid] 传**当前**连着的 WiFi 名。翻历史周时应该传 null ——
-     * 拿今天连的网去判上周有没有串网，只会得出错误结论。
+     * [testedSsid] 是**测速那一刻**实际连着的 WiFi 名，默认取记录里落盘的
+     * [NetSnapshot.ssid]。**不传"现在连着谁"**（1.20.0）：手机揣着去测下一个班时
+     * 当然连着别的班的 AP，用当前连接去判，会让 47 个已测好的班全变橙「串网」——
+     * 它们的数据明明是当时连对网测出来的。真正会产出假数据的情况（测的时候连错了）
+     * 已经由测速时写进记录的 `net.ssid` 留了证据，离线数据、飞书、状态图都能复现。
+     * 旧记录没有 `net.ssid` 时判不出串网，不凭空指控。
      *
      * 顺序就是优先级，先命中的赢：
      * 1. 人工标记的无信号，盖过一切（这个班连测都没测成）
@@ -100,7 +107,7 @@ object RoomVerdicts {
     fun of(
         record: RoomRecord?,
         expectedSsid: String? = null,
-        connectedSsid: String? = null
+        testedSsid: String? = record?.net?.ssid
     ): RoomVerdict {
         if (record?.mark == RoomMarks.NO_SIGNAL) return RoomVerdict.NO_SIGNAL
 
@@ -111,7 +118,7 @@ object RoomVerdicts {
         }
 
         if (!net.online) return RoomVerdict.OFFLINE
-        if (isMismatch(expectedSsid, connectedSsid)) return RoomVerdict.SSID_MISMATCH
+        if (isMismatch(expectedSsid, testedSsid)) return RoomVerdict.SSID_MISMATCH
         if (!net.normal) return RoomVerdict.SLOW
         if (!hasShot) return RoomVerdict.TESTED_ONLY
         return RoomVerdict.OK

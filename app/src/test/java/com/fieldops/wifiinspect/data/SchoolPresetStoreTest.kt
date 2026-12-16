@@ -48,7 +48,7 @@ class SchoolPresetStoreTest {
 
         val loaded = SchoolPresetStore(dir).load()
         assertEquals(saved, loaded)
-        assertTrue(file().readText(Charsets.UTF_8).contains("\"version\": 1"))
+        assertTrue(file().readText(Charsets.UTF_8).contains("\"version\": 2"))
     }
 
     @Test

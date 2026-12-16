@@ -23,9 +23,15 @@ internal object TileLabeling {
     /** 这个班算不算"已完成"（有归档截图）。`done` 的定义在 [RoomRecord.done]。 */
     fun isDone(record: RoomRecord?): Boolean = record?.done == true
 
-    /** 结论。规则在 [RoomVerdicts.of]，这里只是补上界面需要的两个空值保护。 */
-    fun verdict(record: RoomRecord?, expectedSsid: String?, currentSsid: String?): RoomVerdict =
-        RoomVerdicts.of(record, expectedSsid, currentSsid)
+    /**
+     * 结论。规则在 [RoomVerdicts.of]，这里只是补上界面需要的空值保护。
+     *
+     * 1.20.0 起不传"现在连着谁"：串网只认测速当时落盘的实测 SSID ——
+     * 手机连着别班的网准备去测下一个班时，已测好的班不该整片变橙。
+     * "当前连的正好是这格绑的网"那条蓝色提示仍在 [highlight] 里，用的是实时 SSID。
+     */
+    fun verdict(record: RoomRecord?, expectedSsid: String?): RoomVerdict =
+        RoomVerdicts.of(record, expectedSsid)
 
     /**
      * 状态文字。**只在副标题没被"异常"占掉时才会被看到**（见 [subtitleOf]）。

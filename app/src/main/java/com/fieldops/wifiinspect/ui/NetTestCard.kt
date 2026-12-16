@@ -95,13 +95,13 @@ fun NetTestCard(
     stage: ProbeStage?,
     liveSpeed: Double,
     ssid: String?,
-    /** 本班登记的 SSID，用来判断「串网」和「未登记WiFi」，不显示在卡片上。 */
-    expectedSsid: String?,
     /**
-     * 当前连着的 SSID，只用来判串网。翻历史周时调用方要传 null ——
-     * 拿今天连的网去判上周有没有串网，只会得出错误结论。
+     * 本班登记的 SSID，用来判断「串网」和「未登记WiFi」，不显示在卡片上。
+     *
+     * 1.20.0 起串网判定只认测速时落盘的 `record.net.ssid`，不再传当前连接 ——
+     * 拿现在连着的网去判，会把已经测好的班误标成串网。
      */
-    currentSsid: String?,
+    expectedSsid: String?,
     /**
      * 教学周锚点，用来在「测试时间」后面补一个「第几周」。
      *
@@ -123,7 +123,13 @@ fun NetTestCard(
     // （调用点全都用命名参数，挪位置不影响可读性）
     modifier: Modifier = Modifier,
     /** 历史周只读：按钮整排不画，避免"点了没反应"。见 `InspectionUiState.isCurrentWeek`。 */
-    readOnly: Boolean = false
+    readOnly: Boolean = false,
+    /**
+     * 本班所在的楼栋 / 楼层（或路线分组），例如「1号楼 3楼」。
+     * 在数据区里显示、也在归档截图范围内 —— 翻出截图要能对上"这是哪间教室"。
+     * 没设过分组时传 null，整行不画。
+     */
+    location: String? = null
 ) {
     val scheme = MaterialTheme.colorScheme
     val net = record?.net
@@ -180,8 +186,8 @@ fun NetTestCard(
     }
 
     // 八档结论：和首页格子、飞书表格共用同一份规则（RoomVerdicts.of），
-    // 不是这里自己判的「正常 / 不正常」。人工标记、归档截图、串网都会参与。
-    val verdict = RoomVerdicts.of(record, expectedSsid, currentSsid)
+    // 不是这里自己判的「正常 / 不正常」。人工标记、归档截图、测速时落盘的 SSID 都会参与。
+    val verdict = RoomVerdicts.of(record, expectedSsid)
     val flags = RoomVerdicts.flags(record, expectedSsid)
     val marked = record?.mark == RoomMarks.NO_SIGNAL
     val verdictColor = when (verdict.severity) {
@@ -280,6 +286,18 @@ fun NetTestCard(
             if (ssid != null) {
                 Text(
                     text = "WLAN / $ssid",
+                    fontSize = 12.sp,
+                    color = scheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(2.dp))
+            }
+            // 1.20.0：教室位置（设定的楼栋 / 楼层或路线分组）。放在数据区里、结论之上，
+            // 跟着卡片一起进行归档截图 —— 证明"这个班是在哪间教室测的"
+            if (!location.isNullOrBlank()) {
+                Text(
+                    text = "位置 / $location",
                     fontSize = 12.sp,
                     color = scheme.onSurfaceVariant,
                     maxLines = 1,
@@ -593,7 +611,7 @@ private fun verdictHint(verdict: RoomVerdict): String? = when (verdict) {
     RoomVerdict.ARCHIVED_ONLY -> "有归档截图，但没有测速记录 —— 图是导进来的，不是当场测出来的。"
     RoomVerdict.TESTED_ONLY -> "测过速但没有归档截图，导出包里少一张证据。"
     RoomVerdict.OFFLINE -> "连上了 WiFi 但公网不通。先看认证页 / 端口，再看交换机和出口。"
-    RoomVerdict.SSID_MISMATCH -> "当前连的不是本班该连的 AP，测出来的数据不代表这个班。回这个班重连再测。"
+    RoomVerdict.SSID_MISMATCH -> "这次测速时连的不是本班该连的 AP，测出来的数据不代表这个班。回本班 WiFi 重连再测。"
     RoomVerdict.SLOW -> "通了但不达标（延时 > 400ms 或下行 < 0.5Mbps）。先看信号强度，再看 AP 负载。"
     RoomVerdict.OK -> null
 }

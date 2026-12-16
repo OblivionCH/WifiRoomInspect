@@ -38,9 +38,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
+import com.fieldops.wifiinspect.data.FloorPicker
 import com.fieldops.wifiinspect.data.RoomGroups
 import com.fieldops.wifiinspect.data.RoomInfo
 import com.fieldops.wifiinspect.data.SchoolPresetRules
+import com.fieldops.wifiinspect.data.SchoolPresets
 import com.fieldops.wifiinspect.data.SsidRules
 import com.fieldops.wifiinspect.data.SsidTable
 import com.fieldops.wifiinspect.data.SsidTemplate
@@ -352,17 +354,20 @@ internal fun SsidRuleDialog(
     classes: List<RoomInfo>,
     ssidMap: Map<String, String>,
     groupMap: Map<String, String>,
-    /** 学校级 SSID 前缀预设（1.16.0），点一下加到模板最前面。 */
-    prefixes: List<String> = emptyList(),
+    /** 学校级预设（1.16.0 前缀；1.20.0 起也用来找「这个分组绑定的 SSID 前缀」预填模板）。 */
+    presets: SchoolPresets = SchoolPresets(),
     onApply: (RoomMetaPatch, String?) -> Unit,
     onDismiss: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
+    val prefixes = presets.ssidPrefixes
     val groups = remember(classes, groupMap) {
         RoomGroups.names(classes) { groupMap[it.id] }
     }
     var selected by remember(groups) { mutableStateOf(groups.firstOrNull().orEmpty()) }
-    var template by remember { mutableStateOf("") }
+    var template by remember(groups, presets) {
+        mutableStateOf(prefillTemplate(presets, groups.firstOrNull()))
+    }
     val rooms = remember(classes, groupMap, selected) {
         if (selected.isEmpty()) {
             emptyList()
@@ -398,10 +403,17 @@ internal fun SsidRuleDialog(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         groups.forEach { group ->
+                            val bound = FloorPicker.boundPrefix(presets, group)
                             TabChip(
-                                label = group,
+                                label = if (bound != null) "$group · $bound" else group,
                                 selected = group == selected,
-                                onClick = { selected = group }
+                                onClick = {
+                                    selected = group
+                                    // 1.20.0：这个分组绑了楼层前缀、模板还空着 → 顺手打底
+                                    if (template.isBlank() && bound != null) {
+                                        template = FloorPicker.templateForPrefix(bound)
+                                    }
+                                }
                             )
                         }
                     }
@@ -510,6 +522,12 @@ internal fun SsidRuleDialog(
             TextButton(onClick = onDismiss) { Text("取消") }
         }
     )
+}
+
+/** 打开弹窗时，首个分组绑了前缀就直接把模板填成 `HYZ-{code}` 的样子。 */
+private fun prefillTemplate(presets: SchoolPresets, group: String?): String {
+    val bound = FloorPicker.boundPrefix(presets, group) ?: return ""
+    return FloorPicker.templateForPrefix(bound)
 }
 
 /** 弹窗里的页签 / 分组选择小胶囊。 */

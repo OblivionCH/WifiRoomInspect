@@ -6,13 +6,19 @@ import java.io.File
 import java.io.IOException
 
 /**
- * 学校级预设落盘（1.16.0）：`files/schools/s1/school-meta.json`。
+ * 学校级预设落盘（1.16.0；1.20.0 加楼层子项与「楼栋 → 前缀」绑定）：
+ * `files/schools/s1/school-meta.json`。
  *
  * ```json
- * { "version": 1,
+ * { "version": 2,
  *   "buildings": ["1号楼", "2号楼", "实验楼"],
- *   "ssidPrefixes": ["HYZ-"] }
+ *   "ssidPrefixes": ["HYZ-"],
+ *   "floors": { "1号楼": ["1层", "2层", "301"] },
+ *   "prefixByBuilding": { "1号楼": "HYZ-" } }
  * ```
+ *
+ * `floors` / `prefixByBuilding` 是 1.20.0 新加的，**都可缺省**（v1 文件读出来就是空），
+ * 老版本 App 也只认前两个字段，降级不坏。
  *
  * 为什么单独一个文件、不塞进 `room-meta.json` / `classes.json`：
  * - 预设是「学校怎么命名」的配置，和班级清单、每班绑的 WiFi 都不是一回事；
@@ -34,7 +40,9 @@ class SchoolPresetStore(private val schoolDir: File) {
         val json = runCatching { JSONObject(text) }.getOrNull() ?: return SchoolPresets()
         return SchoolPresets(
             buildings = readArray(json.optJSONArray("buildings")),
-            ssidPrefixes = readArray(json.optJSONArray("ssidPrefixes"))
+            ssidPrefixes = readArray(json.optJSONArray("ssidPrefixes")),
+            floorsByBuilding = readFloors(json.optJSONObject("floors")),
+            prefixByBuilding = readStringMap(json.optJSONObject("prefixByBuilding"))
         )
     }
 
@@ -53,6 +61,8 @@ class SchoolPresetStore(private val schoolDir: File) {
             put("version", VERSION)
             put("buildings", toArray(cleaned.buildings))
             put("ssidPrefixes", toArray(cleaned.ssidPrefixes))
+            put("floors", toFloorsObject(cleaned.floorsByBuilding))
+            put("prefixByBuilding", toObject(cleaned.prefixByBuilding))
         }
         val text = json.toString(2)
         if (!schoolDir.exists() && !schoolDir.mkdirs()) {
@@ -85,14 +95,50 @@ class SchoolPresetStore(private val schoolDir: File) {
         return out
     }
 
+    private fun readFloors(obj: JSONObject?): Map<String, List<String>> {
+        if (obj == null) return emptyMap()
+        val out = LinkedHashMap<String, List<String>>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val list = readArray(obj.optJSONArray(key))
+            if (key.isNotBlank() && list.isNotEmpty()) out[key] = list
+        }
+        return out
+    }
+
+    private fun readStringMap(obj: JSONObject?): Map<String, String> {
+        if (obj == null) return emptyMap()
+        val out = LinkedHashMap<String, String>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val value = obj.optString(key).trim()
+            if (key.isNotBlank() && value.isNotEmpty()) out[key] = value
+        }
+        return out
+    }
+
     private fun toArray(items: List<String>): JSONArray {
         val array = JSONArray()
         items.forEach { array.put(it) }
         return array
     }
 
+    private fun toFloorsObject(map: Map<String, List<String>>): JSONObject {
+        val obj = JSONObject()
+        map.forEach { (key, value) -> obj.put(key, toArray(value)) }
+        return obj
+    }
+
+    private fun toObject(map: Map<String, String>): JSONObject {
+        val obj = JSONObject()
+        map.forEach { (key, value) -> obj.put(key, value) }
+        return obj
+    }
+
     companion object {
         const val FILE_NAME = "school-meta.json"
-        const val VERSION = 1
+        const val VERSION = 2
     }
 }

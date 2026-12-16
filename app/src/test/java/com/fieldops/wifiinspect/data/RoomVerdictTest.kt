@@ -11,6 +11,9 @@ import org.junit.Test
  * 这八个值决定了界面上 48 个格子是什么颜色、飞书里写什么字、状态图画成什么。
  * 错一档的后果不是"不好看"，而是**该去现场的班被标成绿的了** ——
  * 尤其「串网」这一档：网通、速度也达标，但测的根本不是这个班。
+ *
+ * 1.20.0 起「串网」只认**测速时落盘的实测 SSID**（`record.net.ssid`）：
+ * 手机连着别的班的网准备去测下一个班，已经测好的班不该整片变橙。
  */
 class RoomVerdictTest {
 
@@ -26,8 +29,8 @@ class RoomVerdictTest {
     fun `人工标记的无信号盖过一切`() {
         // 连不上 AP 的班不会有测速记录，但万一用户先测了后来 AP 坏了，
         // 标记仍然要优先 —— 这一趟确实没测成
-        val record = record(net = net(normal = true), shots = 1, mark = RoomMarks.NO_SIGNAL)
-        assertEquals(RoomVerdict.NO_SIGNAL, RoomVerdicts.of(record, "HYZ-2501", "HYZ-2501"))
+        val record = record(net = net(normal = true, ssid = "HYZ-2501"), shots = 1, mark = RoomMarks.NO_SIGNAL)
+        assertEquals(RoomVerdict.NO_SIGNAL, RoomVerdicts.of(record, "HYZ-2501"))
     }
 
     @Test
@@ -37,59 +40,74 @@ class RoomVerdictTest {
 
     @Test
     fun `连上了 AP 但公网不通`() {
-        val record = record(net = net(online = false), shots = 1)
-        assertEquals(RoomVerdict.OFFLINE, RoomVerdicts.of(record, "HYZ-2501", "HYZ-2501"))
+        val record = record(net = net(online = false, ssid = "HYZ-2501"), shots = 1)
+        assertEquals(RoomVerdict.OFFLINE, RoomVerdicts.of(record, "HYZ-2501"))
     }
 
     @Test
-    fun `网通但连的是别的班的 AP`() {
-        // 速度样样达标，但 SSID 对不上 —— 这是唯一会产出假数据的一档
-        val record = record(net = net(normal = true), shots = 1)
+    fun `网通但测速时连的是别的班的 AP`() {
+        // 速度样样达标，但落盘的实测 SSID 对不上 —— 这是唯一会产出假数据的一档
+        val record = record(net = net(normal = true, ssid = "HYZ-2503"), shots = 1)
         assertEquals(
             RoomVerdict.SSID_MISMATCH,
-            RoomVerdicts.of(record, expectedSsid = "HYZ-2501", connectedSsid = "HYZ-2503")
+            RoomVerdicts.of(record, expectedSsid = "HYZ-2501")
         )
     }
 
     @Test
     fun `通了但不达标算网络差`() {
         // online 但 normal 为 false：延时超 400ms 或下行低于 2Mbps
-        val record = record(net = net(online = true, normal = false), shots = 1)
-        assertEquals(RoomVerdict.SLOW, RoomVerdicts.of(record, "HYZ-2501", "HYZ-2501"))
+        val record = record(net = net(online = true, normal = false, ssid = "HYZ-2501"), shots = 1)
+        assertEquals(RoomVerdict.SLOW, RoomVerdicts.of(record, "HYZ-2501"))
     }
 
     @Test
     fun `测了但没归档`() {
         // 网好、达标、SSID 也对，唯独没留下归档图
-        val record = record(net = net(normal = true), shots = 0)
-        assertEquals(RoomVerdict.TESTED_ONLY, RoomVerdicts.of(record, "HYZ-2501", "HYZ-2501"))
+        val record = record(net = net(normal = true, ssid = "HYZ-2501"), shots = 0)
+        assertEquals(RoomVerdict.TESTED_ONLY, RoomVerdicts.of(record, "HYZ-2501"))
     }
 
     @Test
     fun `全齐就是正常`() {
-        val record = record(net = net(normal = true), shots = 1)
-        assertEquals(RoomVerdict.OK, RoomVerdicts.of(record, "HYZ-2501", "HYZ-2501"))
+        val record = record(net = net(normal = true, ssid = "HYZ-2501"), shots = 1)
+        assertEquals(RoomVerdict.OK, RoomVerdicts.of(record, "HYZ-2501"))
     }
 
     // ---------------------------------------------------------------- 优先级
 
     @Test
     fun `断网优先于串网`() {
-        // 连着错的 AP 且公网不通时报"连不上"，更贴近现场先看到的现象
-        val record = record(net = net(online = false), shots = 1)
+        // 当次测速连着错的 AP 且公网不通时报"连不上"，更贴近现场先看到的现象
+        val record = record(net = net(online = false, ssid = "HYZ-2503"), shots = 1)
         assertEquals(
             RoomVerdict.OFFLINE,
-            RoomVerdicts.of(record, expectedSsid = "HYZ-2501", connectedSsid = "HYZ-2503")
+            RoomVerdicts.of(record, expectedSsid = "HYZ-2501")
         )
     }
 
     @Test
     fun `没测过就不判串网`() {
-        // 没有测速记录时传了 SSID 也不该冒出一个"串网"
+        // 没有测速记录就没有实测 SSID，不该冒出一个"串网"
         assertEquals(
             RoomVerdict.NOT_TESTED,
-            RoomVerdicts.of(record(), expectedSsid = "HYZ-2501", connectedSsid = "HYZ-2503")
+            RoomVerdicts.of(record(), expectedSsid = "HYZ-2501")
         )
+    }
+
+    @Test
+    fun `现在连着别的班网_已测好的班仍然是正常`() {
+        // 1.20.0：准备去测下一个班时手机当然连着别的 AP；这不能把 47 个
+        // 当时连对网测好的班全标成橙色「串网」—— 判定只看记录里测速那一刻的 SSID
+        val record = record(net = net(normal = true, ssid = "HYZ-2501"), shots = 1)
+        assertEquals(RoomVerdict.OK, RoomVerdicts.of(record, "HYZ-2501"))
+    }
+
+    @Test
+    fun `旧记录没落盘实测SSID_判不出串网_不能凭空指控`() {
+        // 1.11.0 之前的记录没有 net.ssid，没有证据就不下"串网"结论
+        val record = record(net = net(normal = true, ssid = null), shots = 1)
+        assertEquals(RoomVerdict.OK, RoomVerdicts.of(record, "HYZ-2501"))
     }
 
     // ---------------------------------------------------------------- SSID 比对
@@ -120,13 +138,6 @@ class RoomVerdictTest {
         assertFalse(RoomVerdicts.isMismatch("HYZ-2501 ", "hyz-2501"))
     }
 
-    @Test
-    fun `翻历史周时不传当前 SSID 就不会误判串网`() {
-        // 拿今天连的网去判上周有没有串网，只会得出错误结论
-        val record = record(net = net(normal = true), shots = 1)
-        assertEquals(RoomVerdict.OK, RoomVerdicts.of(record, expectedSsid = "HYZ-2501", connectedSsid = null))
-    }
-
     // ---------------------------------------------------------------- 附加标记
 
     @Test
@@ -144,8 +155,8 @@ class RoomVerdictTest {
 
     @Test
     fun `信号弱单独一个标记不影响结论`() {
-        val record = record(net = net(normal = true, rssi = -85), shots = 1)
-        assertEquals(RoomVerdict.OK, RoomVerdicts.of(record, "HYZ-2501", "HYZ-2501"))
+        val record = record(net = net(normal = true, rssi = -85, ssid = "HYZ-2501"), shots = 1)
+        assertEquals(RoomVerdict.OK, RoomVerdicts.of(record, "HYZ-2501"))
         assertTrue(RoomFlag.WEAK_SIGNAL in RoomVerdicts.flags(record, "HYZ-2501"))
     }
 
@@ -166,14 +177,16 @@ class RoomVerdictTest {
     private fun net(
         online: Boolean = true,
         normal: Boolean = true,
-        rssi: Int? = null
+        rssi: Int? = null,
+        ssid: String? = null
     ): NetSnapshot = NetSnapshot(
         latencyMs = 23,
         downMbps = 86.4,
         online = online,
         normal = normal,
         testedAt = 1_700_000_000_000L,
-        rssi = rssi
+        rssi = rssi,
+        ssid = ssid
     )
 
     private fun record(

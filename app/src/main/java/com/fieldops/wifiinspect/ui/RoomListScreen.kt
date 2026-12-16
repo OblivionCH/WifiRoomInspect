@@ -117,11 +117,13 @@ fun RoomListScreen(
     onRemoveGrade: (String) -> Unit,
     onOpenCalendar: () -> Unit,
     onBackToCurrentWeek: () -> Unit,
-    /** 算一遍班号编码的迁移方案（只算不改），结果放 state.codePlan。 */
-    onPreviewCodes: () -> Unit,
+    /** 算一遍班号格式转换方案（只算不改），结果放 state.codePlan。 */
+    onPreviewCodes: (ClassMigration.Direction) -> Unit,
     /** 确认迁移：按 state.codePlan 里的方案改班号。 */
     onApplyCodes: () -> Unit,
     onDismissCodes: () -> Unit,
+    /** 批量移入年级：按算好的方案落盘（1.20.0）。 */
+    onApplyMigration: (ClassMigration.Plan, String) -> Unit,
     /** 点标题上的校名（▾）—— 切换学校 / 管理学校都从这个弹层走。 */
     onOpenSchoolPicker: () -> Unit,
     /** 点头部那条飞书状态行 —— 配置 / 立即同步 / 初始化周行。 */
@@ -141,6 +143,11 @@ fun RoomListScreen(
     var groupView by rememberSaveable { mutableStateOf(false) }
     var showSsidTable by remember { mutableStateOf(false) }
     var showSsidRule by remember { mutableStateOf(false) }
+    // 1.20.0：管理模式下点格子多选，配合底部操作条批量移入分组 / 年级
+    var selectedIds by remember { mutableStateOf(setOf<String>()) }
+    var showCodeDirection by remember { mutableStateOf(false) }
+    var showBatchGroup by remember { mutableStateOf(false) }
+    var showBatchGrade by remember { mutableStateOf(false) }
 
     // Android 9 及以下写公共下载目录需要存储权限；Android 10+ 走 MediaStore 免权限
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -221,7 +228,11 @@ fun RoomListScreen(
             ListHeader(
                 state = state,
                 manageMode = manageMode,
-                onToggleManage = { manageMode = !manageMode },
+                onToggleManage = {
+                    val next = !manageMode
+                    manageMode = next
+                    if (!next) selectedIds = emptySet()
+                },
                 onExport = handleExport,
                 onPostStatus = handlePostStatus,
                 onSummary = {
@@ -270,19 +281,45 @@ fun RoomListScreen(
                 else -> ClassGrid(
                     state = state,
                     manageMode = manageMode,
+                    selectedIds = selectedIds,
+                    onToggleSelect = { room ->
+                        selectedIds = if (room.id in selectedIds) {
+                            selectedIds - room.id
+                        } else {
+                            selectedIds + room.id
+                        }
+                    },
                     groupView = groupView && !manageMode && state.groupMap.isNotEmpty(),
                     onSetGroupView = { groupView = it },
                     onRoomClick = onRoomClick,
                     onAdd = { grade -> addTarget = grade },
                     onEnterManage = { manageMode = true },
-                    onExitManage = { manageMode = false },
+                    onExitManage = {
+                        manageMode = false
+                        selectedIds = emptySet()
+                    },
                     onDelete = { room -> deleteTarget = room },
-                    onPreviewCodes = onPreviewCodes,
+                    onPreviewCodes = { showCodeDirection = true },
                     onManageGrades = { gradeMgrOpen = true },
                     onOpenSsidTable = { showSsidTable = true },
                     onOpenSsidRule = { showSsidRule = true }
                 )
             }
+        }
+
+        // 管理模式下选了格子后，操作条浮在底部（不用滚回顶部才能操作）
+        val selectedRooms = state.classes.filter { it.id in selectedIds }
+        if (manageMode && selectedRooms.isNotEmpty()) {
+            BatchActionBar(
+                count = selectedRooms.size,
+                onGroup = { showBatchGroup = true },
+                onGrade = { showBatchGrade = true },
+                onClear = { selectedIds = emptySet() },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+            )
         }
 
         SnackbarHost(
@@ -347,13 +384,51 @@ fun RoomListScreen(
         )
     }
 
-    // 班号编码的预览表。方案放在 state 里而不是这里 remember：
+    // 1.20.0：班号格式互转先选方向，再出预览（方案放 state.codePlan，理由同上）
+    if (showCodeDirection) {
+        CodeDirectionDialog(
+            onToCode = {
+                showCodeDirection = false
+                onPreviewCodes(ClassMigration.Direction.TO_CODE)
+            },
+            onToLabel = {
+                showCodeDirection = false
+                onPreviewCodes(ClassMigration.Direction.TO_LABEL)
+            },
+            onDismiss = { showCodeDirection = false }
+        )
+    }
+
+    // 班号 / 年级转换的预览表。方案放在 state 里而不是这里 remember：
     // 一眼看不完四十八行，用户上下滑的这几秒里状态一变就重算，列表会跳
     state.codePlan?.let { plan ->
         CodePlanDialog(
             plan = plan,
             onConfirm = onApplyCodes,
             onDismiss = onDismissCodes
+        )
+    }
+
+    // 1.20.0：管理模式下多选后的批量操作
+    val batchSelected = state.classes.filter { it.id in selectedIds }
+    if (showBatchGroup && batchSelected.isNotEmpty()) {
+        BatchGroupDialog(
+            classes = state.classes,
+            selected = batchSelected,
+            groupMap = state.groupMap,
+            ssidMap = state.ssidMap,
+            presets = state.presets,
+            onApply = onApplyMeta,
+            onDismiss = { showBatchGroup = false }
+        )
+    }
+    if (showBatchGrade && batchSelected.isNotEmpty()) {
+        BatchGradeDialog(
+            classes = state.classes,
+            selected = batchSelected,
+            gradeDefs = state.gradeDefs,
+            onApply = onApplyMigration,
+            onDismiss = { showBatchGrade = false }
         )
     }
 
@@ -389,7 +464,7 @@ fun RoomListScreen(
             classes = state.classes,
             ssidMap = state.ssidMap,
             groupMap = state.groupMap,
-            prefixes = state.ssidPrefixes,
+            presets = state.presets,
             onApply = onApplyMeta,
             onDismiss = { showSsidRule = false }
         )
@@ -697,6 +772,8 @@ private fun ProgressBar(
 private fun ClassGrid(
     state: InspectionUiState,
     manageMode: Boolean,
+    selectedIds: Set<String>,
+    onToggleSelect: (RoomInfo) -> Unit,
     groupView: Boolean,
     onSetGroupView: (Boolean) -> Unit,
     onRoomClick: (RoomInfo) -> Unit,
@@ -783,8 +860,10 @@ private fun ClassGrid(
                         expectedSsid = state.ssidOf(room),
                         currentSsid = state.wifi.ssid,
                         manageMode = manageMode,
+                        selected = room.id in selectedIds,
                         onClick = { onRoomClick(room) },
                         onLongPress = onEnterManage,
+                        onToggle = { onToggleSelect(room) },
                         onDelete = { onDelete(room) }
                     )
                 }
@@ -809,8 +888,10 @@ private fun ClassGrid(
                         expectedSsid = state.ssidOf(room),
                         currentSsid = state.wifi.ssid,
                         manageMode = manageMode,
+                        selected = room.id in selectedIds,
                         onClick = { onRoomClick(room) },
                         onLongPress = onEnterManage,
+                        onToggle = { onToggleSelect(room) },
                         onDelete = { onDelete(room) }
                     )
                 }
@@ -839,9 +920,9 @@ private fun ClassGrid(
             Text(
                 text = when {
                     manageMode ->
-                        "管理模式：点格子右上角的 × 移除班级；点上面「年级管理」改年级名 / 增删年级；" +
-                            "「WiFi 对应表」逐班改 SSID / 楼层分组或粘贴导入，「按规律设 WiFi」按楼层批量生成；" +
-                            "点「完成」或空白处退出"
+                        "管理模式：点格子多选，底部可批量移入分组 / 年级；点格子右上角 × 移除班级；" +
+                            "「班号格式」互转编码 2601 ⇄ 手写 1班；「年级管理」改名 / 增删年级；" +
+                            "「WiFi 对应表」逐班修改，「按规律设 WiFi」按楼层批量生成；点「完成」或空白处退出"
                     groupView ->
                         "当前按楼层 / 路线分组显示（只读视图，不提供加班）；要加班或删除请切回「按年级」\n" +
                             "格子第二行是这个班的 WiFi 名，蓝色 = 与你当前连的一致"
@@ -1098,14 +1179,14 @@ private fun CodeBanner(onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
-            text = "班号编码",
+            text = "班号格式",
             style = MaterialTheme.typography.labelLarge,
             color = scheme.onTertiaryContainer,
             fontWeight = FontWeight.Bold
         )
         Spacer(Modifier.width(8.dp))
         Text(
-            text = "把「1班」换成 2601，年级按入学年自动推",
+            text = "编码 2601 ⇄ 手写 1班 互转，先预览再改",
             style = MaterialTheme.typography.labelSmall,
             color = scheme.onTertiaryContainer.copy(alpha = 0.85f),
             maxLines = 1,
@@ -1113,7 +1194,7 @@ private fun CodeBanner(onClick: () -> Unit) {
             modifier = Modifier.weight(1f)
         )
         Text(
-            text = "预览 ›",
+            text = "互转 ›",
             style = MaterialTheme.typography.labelMedium,
             color = scheme.onTertiaryContainer,
             fontWeight = FontWeight.Medium
@@ -1135,14 +1216,21 @@ private fun CodePlanDialog(
     onDismiss: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
+    val toLabel = plan.direction == ClassMigration.Direction.TO_LABEL
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("班号编码预览") },
+        title = { Text(if (toLabel) "转回手写班名预览" else "班号编码预览") },
         text = {
             Column {
                 Text(
-                    text = "会改 ${plan.convertible} 个班，保留 ${plan.kept} 个。" +
-                        "只改显示名，已归档的截图和记录不受影响。",
+                    text = if (toLabel) {
+                        "会转回 ${plan.convertible} 个班（如 2601 → 1 班），保留 ${plan.kept} 个。" +
+                            "当前推出来的年级会钉成人工年级 —— 班级仍留在原来的年级分组里，" +
+                            "不会掉进「未分组」；已归档的截图和记录不受影响。"
+                    } else {
+                        "会改 ${plan.convertible} 个班，保留 ${plan.kept} 个。" +
+                            "只改显示名，已归档的截图和记录不受影响。"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = scheme.onSurfaceVariant
                 )
@@ -1186,7 +1274,13 @@ private fun CodePlanDialog(
         },
         confirmButton = {
             TextButton(onClick = onConfirm, enabled = plan.hasWork) {
-                Text(if (plan.hasWork) "转换 ${plan.convertible} 个" else "没有可转的")
+                Text(
+                    when {
+                        !plan.hasWork -> "没有可转的"
+                        toLabel -> "转回 ${plan.convertible} 个"
+                        else -> "转换 ${plan.convertible} 个"
+                    }
+                )
             }
         },
         dismissButton = {
@@ -1351,14 +1445,19 @@ private fun ClassTile(
     expectedSsid: String?,
     currentSsid: String?,
     manageMode: Boolean,
+    /** 管理模式下是否被多选（1.20.0）。 */
+    selected: Boolean = false,
     onClick: () -> Unit,
     onLongPress: () -> Unit,
+    /** 管理模式下点格子：切换选中（不再像以前那样吃掉点击不动）。 */
+    onToggle: () -> Unit = {},
     onDelete: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
     val done = TileLabeling.isDone(record)
     // 结论八档，判定在 RoomVerdicts（纯逻辑、有单测），这里只管怎么画
-    val verdict = TileLabeling.verdict(record, expectedSsid, currentSsid)
+    // 1.20.0：判定只认测速时落盘的 SSID，不再拿当前连接去指控"串网"
+    val verdict = TileLabeling.verdict(record, expectedSsid)
 
     // 配色和状态图共用一份（TileLabeling.kt），改配色不会只改一处
     val colors = tileColors(verdict)
@@ -1391,13 +1490,18 @@ private fun ClassTile(
             .height(51.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(container)
-            .border(1.5.dp, borderColor, RoundedCornerShape(10.dp))
-            // 管理模式下手势整块关掉：这时候点格子不该进详情，也不该再触发长按。
-            // 但仍然要把点击「吃掉」—— 不然会冒泡到网格层触发「点空白退出」，
+            // 管理模式多选：选中格用加粗主色描边 + 左上角 ✓ 标出（格子上原本的八档底色照旧）
+            .border(
+                width = if (manageMode && selected) 2.5.dp else 1.5.dp,
+                color = if (manageMode && selected) scheme.primary else borderColor,
+                shape = RoundedCornerShape(10.dp)
+            )
+            // 管理模式下手势只用于**切换选中**：不进详情、也不触发长按。
+            // 点击必须由格子吃掉，否则会冒泡到网格层触发「点空白退出」，
             // 手一偏想点 × 却退出了管理模式
-            .pointerInput(room.id, manageMode) {
+            .pointerInput(room.id, manageMode, onToggle) {
                 if (manageMode) {
-                    detectTapGestures { }
+                    detectTapGestures { onToggle() }
                     return@pointerInput
                 }
                 detectTapGestures(
@@ -1444,6 +1548,34 @@ private fun ClassTile(
                 .size(12.dp)
         ) {
             CheckIcon(scheme.primary)
+        }
+
+        // 管理模式多选的选中标记（左上角），和右上角的 × 不抢位置
+        if (manageMode) {
+            Box(
+                Modifier
+                    .align(Alignment.TopStart)
+                    .padding(3.dp)
+                    .size(14.dp)
+                    .clip(CircleShape)
+                    .background(if (selected) scheme.primary else scheme.surface.copy(alpha = 0.85f))
+                    .border(
+                        1.5.dp,
+                        if (selected) scheme.primary else scheme.outline.copy(alpha = 0.7f),
+                        CircleShape
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                if (selected) {
+                    Text(
+                        text = "✓",
+                        color = scheme.onPrimary,
+                        fontSize = 9.sp,
+                        lineHeight = 9.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
         }
 
         AnimatedVisibility(
