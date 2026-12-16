@@ -38,6 +38,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -128,6 +129,7 @@ fun NetTestCard(
      * 本班所在的楼栋 / 楼层（或路线分组），例如「1号楼 3楼」。
      * 在数据区里显示、也在归档截图范围内 —— 翻出截图要能对上"这是哪间教室"。
      * 没设过分组时传 null，整行不画。
+     * 1.29.0：按现场反馈不再带「位置 /」前缀，直接显示楼栋 / 楼层本身。
      */
     location: String? = null
 ) {
@@ -169,14 +171,36 @@ fun NetTestCard(
     // 自动归档时滚动 / 布局变化会让 captureFrame 更新，协程里要读最新的那份
     val latestCaptureFrame by rememberUpdatedState(captureFrame)
 
+    // 1.29.0：手动 / 自动归档走同一条截图流程 —— 先滚动到卡片，再等最新的 captureFrame
+    // 落定（连续两帧不再变化）才裁。原来自动归档虽然读了 latestCaptureFrame，但手动点
+    // 「截图归档」时协程里直接用点击那一刻闭包捕获的旧 captureFrame：beforeCapture 把
+    // 卡片滚到顶部后坐标已经变了，裁的却仍是滚动前的位置 —— 截出来的图缺上半截 / 错位
+    // （现场反馈「截图还是不完整」）。
+    suspend fun captureCard(): Bitmap? {
+        beforeCapture()
+        var frame = latestCaptureFrame
+        var stable = 0
+        repeat(12) {
+            withFrameNanos { }
+            val now = latestCaptureFrame
+            if (now != null && now == frame) {
+                stable++
+                if (stable >= 2) return captureRegion(view, now)
+            } else {
+                stable = 0
+            }
+            frame = now
+        }
+        return captureRegion(view, latestCaptureFrame)
+    }
+
     // 自动归档（1.14.0）：进班自动测速完成后，ViewModel 把请求挂过来，这里走和
     // 手动点「截图归档」完全相同的截法，截完（或失败）立刻清掉请求，保证只截一次
     LaunchedEffect(autoArchive, net != null, running, readOnly) {
         if (!autoArchive || net == null || running || readOnly) return@LaunchedEffect
         // 表盘收起动画 220ms + 布局稳定，等一会儿再量坐标，否则可能截到半截表盘
         delay(350)
-        beforeCapture()
-        val bitmap = captureRegion(view, latestCaptureFrame)
+        val bitmap = captureCard()
         onAutoArchiveHandled()
         if (bitmap != null) onCapture(bitmap) else onCaptureFailed()
     }
@@ -291,7 +315,8 @@ fun NetTestCard(
             // 归档图里多一行读不出信息的噪声。网络名有才显示
             // 1.26.0：教室位置（设定的楼栋 / 楼层或路线分组）不再另起一行，
             // 紧跟在 SSID 后面、中间留 10dp；仍在数据区里、结论之上，
-            // 跟着卡片一起进行归档截图 —— 证明"这个班是在哪间教室测的"
+            // 跟着卡片一起进行归档截图 —— 证明"这个班是在哪间教室测的"。
+            // 1.29.0：按现场反馈去掉「位置 /」前缀，直接显示楼栋 / 楼层本身。
             val hasLocation = !location.isNullOrBlank()
             if (ssid != null || hasLocation) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -307,7 +332,7 @@ fun NetTestCard(
                     if (hasLocation) {
                         if (ssid != null) Spacer(Modifier.width(10.dp))
                         Text(
-                            text = "位置 / $location",
+                            text = location,
                             fontSize = 12.sp,
                             color = scheme.onSurfaceVariant,
                             maxLines = 1,
@@ -467,9 +492,8 @@ fun NetTestCard(
                 Button(
                     onClick = {
                         scope.launch {
-                            // 先把卡片滚进可视区再截，否则可能截到半截
-                            beforeCapture()
-                            val bitmap = captureRegion(view, captureFrame)
+                            // 1.29.0：滚动 + 等坐标落定 + 用最新范围裁（都在 captureCard 里）
+                            val bitmap = captureCard()
                             if (bitmap != null) onCapture(bitmap) else onCaptureFailed()
                         }
                     },
