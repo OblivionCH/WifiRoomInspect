@@ -13,6 +13,7 @@ import com.fieldops.wifiinspect.data.SharedPrefsStore
 import com.fieldops.wifiinspect.data.UpdateClient
 import com.fieldops.wifiinspect.data.UpdateConfig
 import com.fieldops.wifiinspect.data.UpdateError
+import com.fieldops.wifiinspect.data.UpdateMirror
 import com.fieldops.wifiinspect.data.UpdateRelease
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -72,6 +73,8 @@ data class UpdateUiState(
     val localVersionName: String = "",
     /** 自定义清单地址回显；空 = 默认 GitHub Releases。 */
     val customUrl: String = "",
+    /** 自定义下载镜像前缀回显；空 = 直连失败时用内置镜像。 */
+    val customMirror: String = "",
     /** 已跳到系统「安装未知应用」页，等用户回来后再试安装。 */
     val awaitingPermission: Boolean = false
 ) {
@@ -109,7 +112,8 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
     private val _state = MutableStateFlow(
         UpdateUiState(
             localVersionName = localVersion?.second.orEmpty(),
-            customUrl = config.manifestUrl()
+            customUrl = config.manifestUrl(),
+            customMirror = config.mirrorPrefix()
         )
     )
     val state: StateFlow<UpdateUiState> = _state.asStateFlow()
@@ -194,8 +198,9 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun fetchLatest(): UpdateRelease {
         val custom = config.manifestUrl()
-        return if (custom.isNotEmpty()) client.fetchManifest(custom)
-        else client.fetchLatestGitHub()
+        val mirror = config.mirrorPrefix()
+        return if (custom.isNotEmpty()) client.fetchManifest(custom, mirror)
+        else client.fetchLatestGitHub(mirror)
     }
 
     // ---------------------------------------------------------------- 下载
@@ -252,7 +257,33 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
                                 }
                             }
                         },
-                        cancelled = { !isActive }
+                        cancelled = { !isActive },
+                        mirrorPrefix = config.mirrorPrefix(),
+                        onAttempt = { index, route ->
+                            // 换线路（直连失败 → 镜像）时把进度归零并提示；第 1 条（直连）不提示
+                            _state.update { st ->
+                                if (st.stage != UpdateStage.DOWNLOADING) {
+                                    st
+                                } else {
+                                    st.copy(
+                                        message = if (index == 0) {
+                                            null
+                                        } else {
+                                            "直连不稳定，正在通过${route.label}下载…"
+                                        },
+                                        progress = if (index == 0) {
+                                            st.progress
+                                        } else if (release.sizeBytes > 0) {
+                                            0f
+                                        } else {
+                                            null
+                                        },
+                                        downloaded = if (index == 0) st.downloaded else 0L,
+                                        total = if (index == 0) st.total else release.sizeBytes
+                                    )
+                                }
+                            }
+                        }
                     )
                     target
                 }
@@ -370,14 +401,19 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
-     * 保存自定义清单地址（空串 = 恢复默认 GitHub 发布源）。
+     * 保存自定义清单地址（空串 = 恢复默认 GitHub 发布源）与下载镜像前缀（空串 = 直连失败用内置镜像）。
      * @return null = 保存成功；否则是固定中文校验错误，显示在输入框下面。
      */
-    fun saveCustomUrl(input: String): String? {
-        val error = UpdateConfig.validateUrl(input)
-        if (error != null) return error
-        config.saveManifestUrl(input)
-        _state.update { it.copy(customUrl = config.manifestUrl()) }
+    fun saveSource(inputUrl: String, inputMirror: String): String? {
+        val urlError = UpdateConfig.validateUrl(inputUrl)
+        if (urlError != null) return urlError
+        val mirrorError = UpdateMirror.validatePrefix(inputMirror)
+        if (mirrorError != null) return mirrorError
+        config.saveManifestUrl(inputUrl)
+        config.saveMirrorPrefix(inputMirror)
+        _state.update {
+            it.copy(customUrl = config.manifestUrl(), customMirror = config.mirrorPrefix())
+        }
         return null
     }
 

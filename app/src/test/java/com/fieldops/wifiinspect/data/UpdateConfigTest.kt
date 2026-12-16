@@ -84,4 +84,24 @@ class UpdateConfigTest {
         assertNotNull(error)
         assertTrue(error!!.contains("太长"))
     }
+
+    @Test
+    fun `默认没有自定义镜像前缀`() {
+        assertEquals("", config.mirrorPrefix())
+    }
+
+    @Test
+    fun `保存镜像前缀去掉首尾空格`() {
+        config.saveMirrorPrefix("  https://ghfast.top/  ")
+        assertEquals("https://ghfast.top/", config.mirrorPrefix())
+    }
+
+    @Test
+    fun `清空镜像前缀不影响自定义清单地址`() {
+        config.saveManifestUrl("https://example.com/update.json")
+        config.saveMirrorPrefix("https://ghfast.top/")
+        config.saveMirrorPrefix("   ")
+        assertEquals("", config.mirrorPrefix())
+        assertEquals("https://example.com/update.json", config.manifestUrl())
+    }
 }

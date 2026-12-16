@@ -1,10 +1,13 @@
 package com.fieldops.wifiinspect.data
 
 /**
- * 在线升级的配置：自定义版本清单地址（`update.json`）。
+ * 在线升级的配置：自定义版本清单地址（`update.json`）+ 可选下载镜像前缀。
  *
- * 默认留空 = 走 GitHub Releases（仓库 `OblivionCH/WifiRoomInspect` 的 `releases/latest`）。
+ * 清单默认留空 = 走 GitHub Releases（仓库 `OblivionCH/WifiRoomInspect` 的最新发布）。
  * 填了地址就**完全覆盖默认**：适合 GitHub 访问慢、或者想自己放一份清单到校内服务器的场景。
+ *
+ * 镜像前缀默认留空 = 直连 GitHub 失败后自动换内置镜像（见 [UpdateMirror]）；
+ * 填了就**先走这个镜像**（适合学校有自己搭的 GitHub 加速，或内置镜像都连不上）。
  *
  * 单独一个 SharedPreferences 文件（`update_prefs`），和飞书凭证、测试 App 选择都分开：
  * 清测试配置不会把更新源一起清掉。
@@ -19,10 +22,19 @@ class UpdateConfig(private val store: KeyValueStore) {
         if (clean.isEmpty()) store.remove(KEY_MANIFEST_URL) else store.putString(KEY_MANIFEST_URL, clean)
     }
 
+    /** 自定义镜像前缀；空串表示直连失败时只用内置镜像。 */
+    fun mirrorPrefix(): String = store.getString(KEY_MIRROR_PREFIX)?.trim().orEmpty()
+
+    fun saveMirrorPrefix(prefix: String) {
+        val clean = prefix.trim()
+        if (clean.isEmpty()) store.remove(KEY_MIRROR_PREFIX) else store.putString(KEY_MIRROR_PREFIX, clean)
+    }
+
     companion object {
         const val PREFS_NAME = "update_prefs"
 
         private const val KEY_MANIFEST_URL = "update.manifestUrl"
+        private const val KEY_MIRROR_PREFIX = "update.mirrorPrefix"
 
         const val MAX_URL_LENGTH = 500
 

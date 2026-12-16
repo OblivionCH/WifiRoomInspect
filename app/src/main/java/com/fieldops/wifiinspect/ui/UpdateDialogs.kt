@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.sp
 import com.fieldops.wifiinspect.data.UpdateConfig
 import com.fieldops.wifiinspect.data.UpdateError
 import com.fieldops.wifiinspect.data.UpdateManifest
+import com.fieldops.wifiinspect.data.UpdateMirror
 
 /**
  * 在线升级的全部弹窗：检查中 / 已是最新 / 发现新版本 / 下载中 / 就绪待安装 / 失败。
@@ -52,7 +53,7 @@ fun UpdateDialogs(
     onInstall: () -> Unit,
     onRetryCheck: () -> Unit,
     onDismiss: () -> Unit,
-    onSaveUrl: (String) -> String?
+    onSaveSource: (String, String) -> String?
 ) {
     // 弹窗整个关掉（stage 回 IDLE）时，顺手把「正在改更新源」也收起，
     // 否则下次再弹新版本出来会直接显示输入框
@@ -66,7 +67,8 @@ fun UpdateDialogs(
     if (showSource) {
         UpdateSourceDialog(
             initialUrl = state.customUrl,
-            onSave = onSaveUrl,
+            initialMirror = state.customMirror,
+            onSave = onSaveSource,
             onDismiss = { showSource = false }
         )
         return
@@ -190,6 +192,14 @@ fun UpdateDialogs(
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    state.message?.takeIf { it.isNotBlank() }?.let { hint ->
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = hint,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
             },
             confirmButton = {},
@@ -301,21 +311,24 @@ private fun SourceLink(onClick: () -> Unit) {
 }
 
 /**
- * 自定义更新源（`update.json` 地址）设置框。
+ * 自定义更新源（`update.json` 地址 + 下载镜像前缀）设置框。
  *
- * 留空恢复默认 GitHub Releases；填了就要是 http(s) 完整地址，格式问题在输入框下面
- * 实时提示（不必等点保存才报错）。真正能不能连上、内容对不对，点「检查更新」才知道。
+ * 清单留空恢复默认 GitHub Releases；镜像留空 = 直连失败时用内置镜像，填了先走自定义镜像。
+ * 格式问题在输入框下面实时提示（不必等点保存才报错）；真正能不能连上，点「检查更新」才知道。
  */
 @Composable
 private fun UpdateSourceDialog(
     initialUrl: String,
-    onSave: (String) -> String?,
+    initialMirror: String,
+    onSave: (String, String) -> String?,
     onDismiss: () -> Unit
 ) {
     var url by rememberSaveable(initialUrl) { mutableStateOf(initialUrl) }
+    var mirror by rememberSaveable(initialMirror) { mutableStateOf(initialMirror) }
     var saveError by remember { mutableStateOf<String?>(null) }
-    val liveError = remember(url) { UpdateConfig.validateUrl(url) }
-    val shownError = liveError ?: saveError
+    val liveUrlError = remember(url) { UpdateConfig.validateUrl(url) }
+    val liveMirrorError = remember(mirror) { UpdateMirror.validatePrefix(mirror) }
+    val canSave = liveUrlError == null && liveMirrorError == null
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -331,11 +344,36 @@ private fun UpdateSourceDialog(
                     label = { Text("版本清单地址（update.json）") },
                     placeholder = { Text("留空 = 默认 GitHub 发布页") },
                     singleLine = true,
-                    isError = shownError != null,
+                    isError = liveUrlError != null,
                     supportingText = {
                         Text(
-                            text = shownError ?: "留空就用 GitHub 发布页；填了自定义地址就完全改用它",
-                            color = if (shownError != null) {
+                            text = liveUrlError ?: "留空就用 GitHub 发布页；填了自定义地址就完全改用它",
+                            color = if (liveUrlError != null) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = mirror,
+                    onValueChange = {
+                        mirror = it.take(UpdateMirror.MAX_PREFIX_LENGTH + 20)
+                        saveError = null
+                    },
+                    label = { Text("下载镜像前缀（可选）") },
+                    placeholder = { Text("留空 = 直连失败时自动换内置镜像") },
+                    singleLine = true,
+                    isError = liveMirrorError != null,
+                    supportingText = {
+                        Text(
+                            text = liveMirrorError ?: "留空：直连 GitHub 失败自动换内置镜像；填了先走它" +
+                                "（如 https://ghfast.top/，或 https://镜像/?url={url}）",
+                            color = if (liveMirrorError != null) {
                                 MaterialTheme.colorScheme.error
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant
@@ -348,17 +386,26 @@ private fun UpdateSourceDialog(
                 Spacer(Modifier.height(8.dp))
                 Text(
                     text = "清单是一个 JSON 文件，至少要有 versionCode、versionName、apkUrl；" +
-                        "可选 size（字节）、sha256（校验用）、notes（更新说明）。",
+                        "可选 size（字节）、sha256（校验用）、notes（更新说明）。" +
+                        "安装包下载都会再核对 size / sha256，镜像传坏了不会装。",
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (saveError != null) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = saveError.orEmpty(),
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
             }
         },
         confirmButton = {
             TextButton(
-                enabled = liveError == null,
+                enabled = canSave,
                 onClick = {
-                    val error = onSave(url)
+                    val error = onSave(url, mirror)
                     if (error == null) onDismiss() else saveError = error
                 }
             ) {

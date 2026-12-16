@@ -162,7 +162,7 @@ fun AppRoot() {
         onInstall = updateVm::install,
         onRetryCheck = updateVm::checkNow,
         onDismiss = updateVm::dismiss,
-        onSaveUrl = updateVm::saveCustomUrl
+        onSaveSource = updateVm::saveSource
     )
 }
 
@@ -264,6 +264,10 @@ private fun SchoolApp(
     }
 
     if (selectedRoom == null) {
+        // 班级列表的上一级是学校列表（第一屏）：系统返回键回学校列表，不要直接退出 App。
+        // 详情页那一层（else 分支）有自己的 BackHandler（返回班级列表），两边不同时在场。
+        BackHandler { onManageSchools() }
+
         var showCalendar by rememberSaveable { mutableStateOf(false) }
         var showFeishu by rememberSaveable { mutableStateOf(false) }
 

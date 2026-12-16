@@ -32,16 +32,18 @@
 - 一台设备管多所学校，各校数据各存一份，互不干扰
 
 ### 在线升级（1.17.0 起）
-- 第一屏标题栏右侧「**检查更新**」：手动检查；冷启动时也会**自动静默检查一次**（没更新 / 网络不通都不打扰），有新版直接弹窗「发现新版本 v1.17.0」+ 更新说明 + 安装包大小，可点「立即更新」或「稍后」；弹窗挂在 App 最外层，停在哪一页都能弹
-- **默认更新源**：GitHub Releases（`OblivionCH/WifiRoomInspect` 的 `releases/latest`）。发布资产里附了 `update.json` 就以它为准；没有就从 tag / 正文 / apk 资产凑一份（见下面发布说明）
-- **可换更新源**：升级弹窗里的「**更新源**」→ 填自己的 `update.json` 完整地址（留空 = 回到默认 GitHub 发布页），存 `update_prefs`；适合 GitHub 访问慢或想放到校内服务器
+- 第一屏标题栏右侧「**检查更新**」：手动检查；冷启动时也会**自动静默检查一次**（没更新 / 网络不通都不打扰），有新版直接弹窗「发现新版本 v1.18.0」+ 更新说明 + 安装包大小，可点「立即更新」或「稍后」；弹窗挂在 App 最外层，停在哪一页都能弹
+- **默认更新源**：GitHub Releases（`OblivionCH/WifiRoomInspect`）。先取最新发布的 `update.json` 固定地址（`releases/latest/download/update.json`，直连失败自动换镜像，不依赖易限流的 GitHub API）；取不到才退回 API `releases/latest`（有 `update.json` 资产就以它为准，否则从 tag / 正文 / apk 资产凑一份，见下面发布说明）
+- **可换更新源与镜像（1.18.0 起）**：升级弹窗里的「**更新源**」→ 可填自己的 `update.json` 完整地址（留空 = 默认 GitHub 发布页），还可填**下载镜像前缀**（留空 = 直连失败自动用内置镜像 `ghfast.top` / `gh-proxy.com` / `gh-proxy.org`；填了先走它，支持 `https://你的镜像/?url={url}` 占位写法），存 `update_prefs`
 - **下载与校验**：应用内自己下到 `filesDir/updates/`，弹窗显示进度条和「已下载 / 总大小」，可随时「取消」；边下边算 SHA-256，下完核对大小 + SHA-256，对不上直接删文件并给固定中文原因
+- **下载走镜像兜底（1.18.0 起）**：GitHub 发布资产直链按「自定义镜像（若填）→ 直连 → 内置镜像」逐条尝试（读 `update.json` 同理）。某条失败 / 中断 / 校验不过就删包换下一条，弹窗会提示「直连不稳定，正在通过镜像 xxx 下载…」并把进度归零重下。镜像只换入口，**包对不对仍由 `size` + `sha256` 说了算** —— 镜像传坏了直接换下一条，不会装进手机；自定义更新源自己托管的地址不走镜像
 - **安装**：`FileProvider` 把 `content://` 交给系统安装器；Android 8+ 第一次装会跳到系统「安装未知应用」授权页，回来**自动续装**；覆盖安装保留全部学校数据和巡检记录
 - **版本判断只认 `versionCode`**（系统覆盖安装也认它）；清单确实没给版本码时才退回 `x.y.z` 逐段数字比较
 - **失败只弹固定中文**（连不上 / 超时 / 限流 / 找不到版本 / 清单格式不对 / 没找到 apk / 下载中断 / 大小不对 / 校验没过 / 存不进去 / 没装未知应用权限 / 没安装器），不出现英文异常原文
 
 ### 班级列表页
 - 顶部标题是**当前校名 + ▾**，点开是切换学校弹层（底部还有「管理学校」直通第一屏）
+- **系统返回键**（1.18.0 起）：在班级列表按返回回到**学校列表（第一屏）**，不再直接退出 App；在详情页按返回回到班级列表；只有在学校列表按返回才退出
 - 按年级分组（高一 / 高二 / 高三……由建校时的模板决定），一行 4 个长方形格子平铺
 - **可增删班级**：年级标题右侧「＋」加班；移除走**管理模式**（顶部「管理」进入，或长按任一格子进入），点格子右上角红色 × 再确认（只移出清单，已归档截图不删）
 - **年级也能改**（1.12.0 起，1.13.0 起重做）：管理模式 →「**年级管理**」横幅 —— 年级改名、在末尾新增年级、删掉最后那个空年级（见下面「班号编码与年级」）
@@ -283,7 +285,7 @@ zip 文件名：`校名_第15周_2026-12-14至2026-12-20.zip`（按**教学周�
 
 ## 三、怎么编译出 APK
 
-- **已经编译好了**：`apk\ClassroomInspect-1.17.1.apk`（7.0 MB，可直接装手机）。
+- **已经编译好了**：`apk\ClassroomInspect-1.18.0.apk`（7.0 MB，可直接装手机）。
 > 改完代码后，双击项目根目录的 `rebuild-apk.bat` 就会重新编译，产物在 `apk\app-release.apk`。
 
 ### 发布一个能在线升级的新版本（1.17.0 起）
@@ -291,25 +293,28 @@ zip 文件名：`校名_第15周_2026-12-14至2026-12-20.zip`（按**教学周�
 1. 改 `app/build.gradle.kts` 的 `versionCode`（必须**严格 +1**，覆盖安装只认它）和 `versionName`；
 2. 编译并把产物放到 `apk\ClassroomInspect-<versionName>.apk`；
 3. 发布源二选一（填了自定义更新源就只用自定义那个）：
-   - **GitHub Releases（默认）**：建 Release、tag 写版本号（如 `v1.17.1`），把 APK 当资产传上去。**推荐再附一个 `update.json` 资产**（字段最全、有 sha256）；不附也能用：正文里写一行 `versionCode: 43`，资产带 `digest` 时自动取 SHA-256：
+   - **GitHub Releases（默认）**：建 Release、tag 写版本号（如 `v1.18.0`），把 APK 当资产传上去。**推荐再附一个 `update.json` 资产**（字段最全、有 sha256）；不附也能用：正文里写一行 `versionCode: 44`，资产带 `digest` 时自动取 SHA-256：
      ```json
      {
-       "versionCode": 43,
-       "versionName": "1.17.1",
-       "apkUrl": "https://example.com/ClassroomInspect-1.17.1.apk",
-       "size": 6997608,
+       "versionCode": 44,
+       "versionName": "1.18.0",
+       "apkUrl": "https://example.com/ClassroomInspect-1.18.0.apk",
+       "size": 6997612,
        "sha256": "64位小写十六进制",
        "notes": "这版改了什么（显示在升级弹窗里）"
      }
      ```
    - **自定义 `update.json` 直链**：把上面那份 JSON 放到任意 http(s) 地址，在 App 升级弹窗「更新源」里填地址即可（覆盖默认源）；
-4. `sha256` / `size` 怎么来：`certutil -hashfile apk\ClassroomInspect-1.17.1.apk SHA256`（或取文件哈希，`size` 填字节数）；
+4. `sha256` / `size` 怎么来：`certutil -hashfile apk\ClassroomInspect-1.18.0.apk SHA256`（或取文件哈希，`size` 填字节数）；
 5. 覆盖安装的前提：**同一个签名**（本工程一直用 debug 签名打 release）、新 `versionCode` 大于旧包。
+
+> 下载安装包 / 读 `update.json` 时 App 会在直连失败后自动换内置镜像（见上面「在线升级」）；GitHub 资产名请保持 `ClassroomInspect-<版本>.apk` 和 `update.json`，发布源附上 `update.json` 资产最稳。
 
 **版本记录**
 
 | 版本 | 变更 |
 |---|---|---|
+| 1.18.0 | **下载走镜像兜底 + 返回键回学校列表**。① **GitHub 镜像**：新增 `UpdateMirror`（纯函数）只代理 `github.com` 发布资产直链（`/releases/download/…`、`/releases/latest/download/…`），按「自定义镜像前缀（若填，支持 `{url}` 占位）→ 直连 → 内置镜像 `ghfast.top` / `gh-proxy.com` / `gh-proxy.org`」生成线路并去重；`UpdateClient` 读清单 / 下安装包都逐条重试（失败 / 中断 / 校验不过删包换下一条；存盘失败与清单不合法不重试），`update.json` 先走 `releases/latest/download/update.json` 固定地址再退回 API（绕开未登录限流）；下载换线路时弹窗提示「直连不稳定，正在通过镜像 xxx 下载…」并重置进度。镜像传坏不会装（`size` + `sha256` 照旧校验）；自定义更新源自己托管的地址不走镜像。升级弹窗「更新源」多一个**下载镜像前缀**输入框（存 `update_prefs`，留空用内置）。② **返回键**：班级列表按系统返回键回到学校列表（第一屏），不再直接退出 App；详情页照旧回班级列表。新增 12 个用例（`UpdateMirrorTest` 9 / `UpdateConfigTest` +3），总数 411 → **423** |
 | 1.17.1 | **修状态图第二处真机问题**。1.17.0 真机上点「状态图」仍弹「生成状态图失败：绘制状态图时出错，请再试一次」。根因：`StatusPoster.awaitLayout` 原先用 `withFrameNanos` 等 `ComposeView` 量出宽高，而调用链是 `viewModelScope.launch`（`Dispatchers.Main`），协程上下文里没有 Compose 的 `MonotonicFrameClock`，必抛 `IllegalStateException: A MonotonicFrameClock is not available in this CoroutineContext`，被统一兜成固定中文。现改用 `Choreographer.getInstance().postFrameCallback` + `suspendCancellableCoroutine` 按帧等待（量到尺寸后再多等一帧，让首次组合 / 绘制落定），只依赖主线程 Looper，与协程调度器无关；用例仍 411 个 |
 | 1.17.0 | **应用内在线升级**。第一屏「检查更新」+ 冷启动自动静默检查一次；弹窗走 `AppRoot` 最外层（停在哪一页都能弹）。**默认更新源 GitHub Releases**（`releases/latest`，资产里有 `update.json` 就以它为准，否则从 tag / 正文 `versionCode: 42` / apk 资产 + `digest` 凑一份）；**「更新源」可填自定义 `update.json` 直链**（`update_prefs`，留空恢复默认）。**只认 `versionCode` 判新旧**（没有版本码才退回 `x.y.z` 逐段比较）。下载自己走 `HttpURLConnection` 到 `filesDir/updates/`（不依赖 DownloadManager），边下边算 SHA-256 + 弹窗进度 / 可取消，下完核对 `size` 与 `sha256`，不符删包；`FileProvider` 交 `content://` 给系统安装器（`REQUEST_INSTALL_PACKAGES` + `<queries>` 安装器声明），首次没授权自动跳「安装未知应用」设置页、返回后自动续装。失败一律固定中文（`UpdateError`，绝不漏英文异常原文）。新增 39 个用例（`UpdateManifestTest` 22 / `UpdateDownloadTest` 8 / `UpdateConfigTest` 9），总数 372 → **411** |
 | 1.16.1 | **修三处真机问题**。① **飞书列名带年级**：`FeishuSheet.columnNames` 对手写班名默认列名从 `label` 改成 `fullName`（高三 17 班 → `高三 17 班`，不再只是 `17班`），编码班号仍直接当列名；`FeishuSync.ensureColumns` 看到表里已有旧列名（`17班`）时先 `PUT /fields/{field_id}` 原地改名复用（保留列和值），改名失败就照常新建列不挡同步。② **飞书 `1254045 FieldNameNotFound`**：根因不是"没测完没数据"，是写记录 `fields` 的 key 用了 `field_id` —— 飞书记录接口只认列名（`field_id` 只给字段结构接口用）。`FeishuSync.rowValues` 改成按列名写、主键兜底也用主键列名；`1254045` 加进错误映射（`STRUCTURE`，提示表里找不到该列名、再同步会自动补建）；假飞书服务器同步按真飞书规则校验（传 `field_id` 就报 1254045）。③ **状态图固定中文提示 + 能出图**：`StatusPoster.render` 给裸 `android.app.Dialog` 里的 `ComposeView` 显式挂上 `ViewTreeLifecycleOwner` / `ViewTreeViewModelStoreOwner` / `ViewTreeSavedStateRegistryOwner`（此前 `setContent` 抛 `ViewTreeLifecycleOwner not found …`，用户只看到一串英文）；新增 `StatusImageError` / `StatusImageException`，渲染 / 保存失败只弹固定中文（内存不足 / 没有存储权限 / 图片没能生成），不再拼 `error.message`；`ImageExporter` 不再拼 `e.message`（EACCES 之类英文），Android 9 及以下点状态图先申请存储权限。新增 10 个用例（`StatusImageErrorTest` 4 / `FeishuSheetTest` +1 / `FeishuClientTest` +3 / `FeishuSyncTest` +2），总数 362 → **372** |
@@ -511,9 +516,10 @@ app/src/main/java/com/fieldops/wifiinspect/
 │   ├── StatusImageError.kt      ★ 状态图失败 → 固定中文提示语（绝不漏英文异常原文），纯函数
 │   ├── UpdateManifest.kt        ★ 在线升级清单：update.json / GitHub releases JSON 解析、versionCode 与 x.y.z 比较、大小格式化，纯函数
 │   ├── UpdateError.kt           ★ 升级失败 → 固定中文提示语（绝不漏英文异常原文），纯函数
-│   ├── UpdateConfig.kt          自定义更新源地址（update_prefs，留空 = GitHub Releases）校验与存取
+│   ├── UpdateMirror.kt          ★ GitHub 下载镜像：线路生成（自定义 → 直连 → 内置）、前缀拼装与校验，纯函数
+│   ├── UpdateConfig.kt          自定义更新源地址 + 下载镜像前缀（update_prefs，留空 = GitHub Releases / 内置镜像）校验与存取
 │   ├── UpdateDownload.kt        ★ 安装包边下边算 SHA-256 + 进度、大小 / 哈希校验（纯 JVM）
-│   ├── UpdateClient.kt          ★ 升级网络层：GitHub releases/latest、update.json 直链、下载安装包（错误翻固定中文）
+│   ├── UpdateClient.kt          ★ 升级网络层：最新 update.json（固定地址优先 / API 兜底）、自定义清单、下载安装包（直连失败自动换镜像，错误翻固定中文）
 │   ├── NetProbe.kt              ★ 网络探测：TCP 延时 → 204 连通 → Range 下载（全部可绑定到指定 Network）
 │   ├── WifiConnector.kt         ★ WiFi 连接：WifiNetworkSpecifier + requestNetwork，连接状态是进程级的
 │   ├── WifiStateHelper.kt       读当前 WiFi 连接状态与 SSID（含定位权限的降级处理）
@@ -542,7 +548,7 @@ app/src/main/java/com/fieldops/wifiinspect/
 │   ├── SpeedGauge.kt            半圆仪表盘（Canvas 手绘，六层，量程自适应）
 │   ├── Formatters.kt            文件大小/时间格式化、图片降采样解码
 │   ├── UpdateViewModel.kt       ★ 应用内升级：自动 / 手动检查 → 下载进度 → 校验 → FileProvider 拉起安装 + 未知应用权限引导
-│   ├── UpdateDialogs.kt         升级弹窗（检查中 / 最新 / 新版本 / 下载中 / 就绪 / 失败 + 更新源设置）
+│   ├── UpdateDialogs.kt         升级弹窗（检查中 / 最新 / 新版本 / 下载中（含换镜像提示） / 就绪 / 失败 + 更新源设置：清单地址 + 镜像前缀）
 │   └── theme/Theme.kt           配色与大字排版
 ├── util/WeekUtil.kt             ISO 周次、日期、时间戳
 └── util/FlushGuard.kt           「拿不到就放弃」的锁：飞书同步的三个触发源不许同时跑
