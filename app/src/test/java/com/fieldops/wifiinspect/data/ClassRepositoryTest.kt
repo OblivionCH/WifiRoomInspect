@@ -327,20 +327,97 @@ class ClassRepositoryTest {
     }
 
     @Test
-    fun `只能删最后一个年级_中间和前面的不能删`() {
+    fun `删最后一个年级_前面的班不受影响_不存在的年级报错`() {
         writeCodedSenior()
         val repo = ClassRepository(file)
         val today = LocalDate.of(2026, 12, 14)
         assertTrue(
-            runCatching { repo.removeGrade("高一", today) }.exceptionOrNull()?.message.orEmpty().contains("最后一个年级")
-        )
-        assertTrue(
-            runCatching { repo.removeGrade("高二", today) }.exceptionOrNull()?.message.orEmpty().contains("最后一个年级")
+            runCatching { repo.removeGrade("高四", today) }.exceptionOrNull()?.message.orEmpty().contains("没有「高四」")
         )
         // 最后一个 → 能删；前面的班不受影响
         repo.removeGrade("高三", today)
         assertEquals(listOf("高一", "高二"), repo.gradeDefs())
         assertEquals("高一", repo.load(today).single().grade)
+    }
+
+    @Test
+    fun `删中间的年级_里面的班进未分组_排在后面的编码班固定在当前年级`() {
+        file.writeText(
+            """
+            { "version": 2, "template": "senior", "nextSeq": 5,
+              "grades": ["高一", "高二", "高三"],
+              "classes": [
+                { "seq": 1, "code": "2601", "id": "C-01" },
+                { "seq": 2, "code": "2501", "id": "C-02" },
+                { "seq": 3, "code": "2401", "id": "C-03" },
+                { "seq": 4, "code": "实验班", "id": "C-04", "grade": "高三" }
+              ] }
+            """.trimIndent(),
+            Charsets.UTF_8
+        )
+        val repo = ClassRepository(file)
+        val today = LocalDate.of(2026, 12, 14)
+        assertEquals(listOf("高一", "高二", "高三", "高三"), repo.load(today).map { it.grade })
+
+        repo.removeGrade("高二", today)
+        assertEquals(listOf("高一", "高三"), repo.gradeDefs())
+        val after = repo.load(today)
+        assertEquals(4, after.size)
+        // 2601 还在高一（位置没变，继续按编码推演）；2501 进未分组；2401 与手写班留在高三
+        fun gradesOf(list: List<RoomInfo>) = list.associate { it.id to it.grade }
+        val expectedAfter = mapOf(
+            "C-01" to "高一",
+            "C-02" to GradeRules.UNGROUPED_LABEL,
+            "C-03" to "高三",
+            "C-04" to "高三"
+        )
+        assertEquals(expectedAfter, gradesOf(after))
+        // 落盘后重读一致：2401 的当前年级已经被钉成人工年级
+        assertEquals(expectedAfter, gradesOf(ClassRepository(file).load(today)))
+        // 明年 9 月：年级表是 [高一, 高三]，2601 按位置自动落到第 2 个「高三」；
+        // 2401 被钉在高三，不会滚成「已毕业」
+        val nextYear = LocalDate.of(2027, 9, 1)
+        assertEquals("高三", repo.load(nextYear).single { it.id == "C-01" }.grade)
+        assertEquals("高三", repo.load(nextYear).single { it.id == "C-03" }.grade)
+        assertEquals("高三", repo.load(nextYear).single { it.id == "C-04" }.grade)
+        // 重建同名「高二」：2501 按 orphanOf 自动归回「高二」
+        repo.addGrade("高二", today)
+        assertTrue("高二" in repo.gradeDefs())
+        assertEquals("高二", repo.load(today).single { it.id == "C-02" }.grade)
+    }
+
+    @Test
+    fun `删最前面的年级_后面的编码班都固定在当前年级_不串年级也不变已毕业`() {
+        file.writeText(
+            """
+            { "version": 2, "template": "senior", "nextSeq": 4,
+              "grades": ["高一", "高二", "高三"],
+              "classes": [
+                { "seq": 1, "code": "2601", "id": "C-01" },
+                { "seq": 2, "code": "2501", "id": "C-02" },
+                { "seq": 3, "code": "2401", "id": "C-03" }
+              ] }
+            """.trimIndent(),
+            Charsets.UTF_8
+        )
+        val repo = ClassRepository(file)
+        val today = LocalDate.of(2026, 12, 14)
+        repo.removeGrade("高一", today)
+        assertEquals(listOf("高二", "高三"), repo.gradeDefs())
+        val after = repo.load(today)
+        // 2601 进未分组；2501 钉在「高二」、2401 钉在「高三」
+        fun gradesOf(list: List<RoomInfo>) = list.associate { it.id to it.grade }
+        val expectedAfter = mapOf(
+            "C-01" to GradeRules.UNGROUPED_LABEL,
+            "C-02" to "高二",
+            "C-03" to "高三"
+        )
+        assertEquals(expectedAfter, gradesOf(after))
+        // 重读一样；明年也不会因为位置前移被算成别的年级 / 已毕业
+        assertEquals(expectedAfter, gradesOf(ClassRepository(file).load(today)))
+        val nextYear = LocalDate.of(2027, 9, 1)
+        assertEquals("高二", repo.load(nextYear).single { it.id == "C-02" }.grade)
+        assertEquals("高三", repo.load(nextYear).single { it.id == "C-03" }.grade)
     }
 
     @Test

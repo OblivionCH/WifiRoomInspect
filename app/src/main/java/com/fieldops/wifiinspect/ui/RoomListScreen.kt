@@ -137,7 +137,9 @@ fun RoomListScreen(
     /** 点头部那条飞书状态行 —— 配置 / 立即同步 / 初始化周行。 */
     onOpenFeishu: () -> Unit,
     /** 批量保存班级级 WiFi / 楼层分组修改（1.15.0）；第二个参数是保存后的提示，null 用默认文案。 */
-    onApplyMeta: (RoomMetaPatch, String?) -> Unit
+    onApplyMeta: (RoomMetaPatch, String?) -> Unit,
+    /** 批量填入页里拖动楼栋后的新顺序（1.24.0），落盘到学校预设。 */
+    onReorderBuildings: (List<String>) -> Unit
 ) {
     val context = LocalContext.current
 
@@ -482,6 +484,7 @@ fun RoomListScreen(
             classes = state.classes,
             groupMap = state.groupMap,
             presets = state.presets,
+            onReorderBuildings = onReorderBuildings,
             onApply = onApplyMeta,
             onDismiss = { showBatchFill = false }
         )
@@ -1068,11 +1071,11 @@ private fun GradeManageDialog(
     var editing by remember { mutableStateOf<String?>(null) }
     var adding by remember { mutableStateOf(false) }
     var removing by remember { mutableStateOf(false) }
+    var removingTarget by remember { mutableStateOf<String?>(null) }
     var draft by remember { mutableStateOf("") }
     var notice by remember { mutableStateOf<String?>(null) }
 
     val target = editing
-    val last = defs.lastOrNull()
     if (target != null || adding) {
         val close = {
             editing = null
@@ -1144,11 +1147,12 @@ private fun GradeManageDialog(
             }
         )
     } else if (removing) {
-        // 独立的「删除年级」页：自己讲清规则并确认，不再让用户点每一行再被拒
-        val lastCount = last?.let { countOf(it) } ?: 0
-        val ruleError = last?.let { GradeRules.gradeRemovalError(it, defs) }
+        // 独立的「删除年级」页：列出全部年级任选一个删（1.24.0 起不再只能删最后一个）
+        val ruleError = removingTarget?.let { GradeRules.gradeRemovalError(it, defs) }
+        val targetIsLast = removingTarget != null && removingTarget == defs.lastOrNull()
         val close = {
             removing = false
+            removingTarget = null
             notice = null
         }
         AlertDialog(
@@ -1157,37 +1161,96 @@ private fun GradeManageDialog(
             text = {
                 Column {
                     Text(
-                        text = "年级按顺序对应入学年，只能从最后一个年级删起 —— 删中间或前面的" +
-                            "会让后面年级的班号序号整体错位。要删前面的年级，先把排在它后面的删掉。",
+                        text = "点下面任意一个年级选中它，再点右下角确认删除。删除后里面的班不会被删，" +
+                            "而是进入「未分组」，之后可以批量移进别的年级；如果再新建同名年级，" +
+                            "这些班会自动回来。至少要留一个年级。",
                         style = MaterialTheme.typography.bodySmall,
                         color = scheme.onSurfaceVariant
                     )
                     Spacer(Modifier.height(10.dp))
-                    if (last == null) {
+                    if (defs.isEmpty()) {
                         Text(
                             text = "年级表是空的",
                             style = MaterialTheme.typography.bodySmall,
                             color = scheme.onSurfaceVariant
                         )
                     } else {
-                        Text(
-                            text = "最后一个年级：$last（$lastCount 个班）",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = if (lastCount > 0) {
-                                "删掉后里面的 $lastCount 个班不会被删，而是进入「未分组」，之后可以" +
-                                    "批量移进别的年级；如果再新建同名年级「$last」，这些班会自动回到" +
-                                    "「$last」分组（编码班继续按编码自动升年级，手写班名钉回原年级）。"
-                            } else {
-                                "里面现在没有班。如果之前删过同名年级、有班还留在「未分组」，" +
-                                    "再新建同名年级「$last」时它们会自动回来。"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = scheme.onSurfaceVariant
-                        )
+                        LazyColumn(Modifier.heightIn(max = 220.dp)) {
+                            listItems(items = defs, key = { it }) { name ->
+                                val chosen = removingTarget == name
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 2.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(
+                                            if (chosen) scheme.errorContainer else Color.Transparent
+                                        )
+                                        .clickable {
+                                            removingTarget = if (chosen) null else name
+                                            notice = null
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (chosen) "●" else "○",
+                                        fontSize = 12.sp,
+                                        color = if (chosen) scheme.error else scheme.onSurfaceVariant
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            text = name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = if (chosen) scheme.onErrorContainer else scheme.onSurface
+                                        )
+                                        Text(
+                                            text = "${countOf(name)} 个班",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (chosen) {
+                                                scheme.onErrorContainer.copy(alpha = 0.8f)
+                                            } else {
+                                                scheme.onSurfaceVariant
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        val chosen = removingTarget
+                        if (chosen == null) {
+                            Text(
+                                text = "上面还没有选中年级",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant
+                            )
+                        } else {
+                            val chosenCount = countOf(chosen)
+                            Text(
+                                text = if (chosenCount > 0) {
+                                    "将删除「$chosen」（$chosenCount 个班）：这些班不会被删，而是进入" +
+                                        "「未分组」；之后再新建同名年级「$chosen」，它们会自动归回" +
+                                        "「$chosen」分组。"
+                                } else {
+                                    "将删除「$chosen」（里面现在没有班）。如果之前删过同名年级、" +
+                                        "有班还留在「未分组」，再新建同名年级「$chosen」时它们会自动回来。"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant
+                            )
+                            if (!targetIsLast) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = "「$chosen」后面还有年级：删掉后排在它后面的班级会固定在当前" +
+                                        "年级（不再随学年自动升年级），不会串到别的年级、也不会变成" +
+                                        "「已毕业」。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = scheme.error
+                                )
+                            }
+                        }
                     }
                     ruleError?.let { msg ->
                         Spacer(Modifier.height(8.dp))
@@ -1196,18 +1259,23 @@ private fun GradeManageDialog(
                 }
             },
             confirmButton = {
+                val chosen = removingTarget
                 TextButton(
-                    enabled = last != null && ruleError == null,
+                    enabled = chosen != null && ruleError == null,
                     onClick = {
-                        if (last != null) {
-                            onRemove(last)
+                        if (chosen != null && ruleError == null) {
+                            onRemove(chosen)
                             close()
                         }
                     }
                 ) {
                     Text(
-                        text = "删除「${last.orEmpty()}」",
-                        color = if (last != null && ruleError == null) scheme.error else scheme.onSurface.copy(alpha = 0.38f)
+                        text = "删除「${chosen.orEmpty()}」",
+                        color = if (chosen != null && ruleError == null) {
+                            scheme.error
+                        } else {
+                            scheme.onSurface.copy(alpha = 0.38f)
+                        }
                     )
                 }
             },
@@ -1224,7 +1292,7 @@ private fun GradeManageDialog(
                     Text(
                         text = "年级按顺序对应入学年：第 1 个年级 = 本学年入学，2601 就是它的班；" +
                             "9 月 1 日一过自动升一级。可以改名、在最后新增年级；删除在下面单独的" +
-                            "「删除年级」里（只能从最后一个删起，里面的班归入「未分组」）。",
+                            "「删除年级」里（可以删任意年级，里面的班归入「未分组」）。",
                         style = MaterialTheme.typography.bodySmall,
                         color = scheme.onSurfaceVariant
                     )
@@ -1266,6 +1334,7 @@ private fun GradeManageDialog(
                         OutlinedButton(
                             onClick = {
                                 removing = true
+                                removingTarget = null
                                 editing = null
                                 adding = false
                                 notice = null

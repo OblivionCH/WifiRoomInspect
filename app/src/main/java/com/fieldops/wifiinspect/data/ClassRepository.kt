@@ -26,7 +26,7 @@ import org.json.JSONObject
  * - `code` 只是显示名（班号），用户想改就改，不影响任何历史数据。
  *
  * 年级清单落盘成 `grades`（1.12.0 起；1.13.0 统一成**有序的年级名表**）：
- * 建校模板只提供初始值，之后可以改名、在末尾新增年级、删掉空的最末年级。
+ * 建校模板只提供初始值，之后可以改名、在末尾新增年级、删掉任意年级（1.24.0 起）。
  * 表里的**顺序就是年级序号**（第 1 个 = 本学年入学的年级）—— `2601` 是哪一年级
  * 只看这个位置和当前学年，所以新增的年级同样按入学年自动升年级；
  * 「高一 1 班」和「2601」本来就是同一个班的两种写法（一个显示、一个编码）。
@@ -44,9 +44,9 @@ class ClassRepository(private val file: File) {
     /**
      * 清单里的一条。
      *
-     * [code] 是显示名（`2601` 或老的 `1班`）；[grade] 是**人工指定的年级**，
-     * 只在班号不是编码写法时才非空（「实验班」这种）。编码班号这一栏永远是 null，
-     * 年级每次打开都现算。
+     * [code] 是显示名（`2601` 或老的 `1班`）；[grade] 是**人工指定的年级**：
+     * 手写班名（「实验班」这种）靠它定年级；删掉中间 / 前面的年级时，后面年级里靠编码
+     * 推演的班也会把当前年级钉在这里（1.24.0）。其余编码班的这一栏是 null，每次现算。
      */
     private data class Entry(
         val seq: Int,
@@ -287,29 +287,38 @@ class ClassRepository(private val file: File) {
     }
 
     /**
-     * 删除**最后一个**年级（1.22.0 起独立于「里面有没有班」）。
+     * 删除任意一个年级（1.22.0 起独立于「里面有没有班」；1.24.0 起不再限制只能删最后一个）。
      *
-     * 只能删表里最后一个：删中间或前面的会让后面所有年级的序号整体前移（2025 级的班
-     * 全变成低一年级），所以顺序校验单独交给 [GradeRules.gradeRemovalError]。
+     * 规则和错误信息在 [GradeRules.gradeRemovalError]：不在年级表里 / 只剩一个年级不能删。
      *
-     * 里面**有班也能删**：这些班不会被删，统一记成「未分组」（[GradeRules.UNGROUPED_LABEL]，
-     * 同时记下原年级名 `orphanOf`）。之后可以批量移入别的年级；如果再新建同名年级，
-     * [addGrade] 会按 `orphanOf` 把它们自动归回原分组（编码班继续按编码推演）。
+     * - 被删年级里的班**不会被删**，统一记成「未分组」（[GradeRules.UNGROUPED_LABEL]，
+     *   同时记下原年级名 `orphanOf`）。之后可以批量移入别的年级；如果再新建同名年级，
+     *   [addGrade] 会按 `orphanOf` 把它们自动归回原分组（编码班继续按编码推演）。
+     * - 删中间 / 前面的年级时，年级表位置变了：排在它后面的年级里靠编码推演的班
+     *   （`grade` 为空的）把**当前年级钉进 `grade`**（人工年级），所以它们仍留在原年级，
+     *   不会因为位置前移被算成别的年级或掉进「已毕业」；代价是这些班以后不再随学年自动滚。
+     *   被删年级前面的年级位置没变，继续自动滚。
      */
     @Synchronized
     fun removeGrade(name: String, today: LocalDate = LocalDate.now()): List<RoomInfo> {
         val sheet = readSheet()
         GradeRules.gradeRemovalError(name, sheet.grades)?.let { throw IOException(it) }
+        val index = sheet.grades.indexOf(name)
         val names = sheet.grades
-        sheet.entries.forEachIndexed { index, entry ->
-            if (effectiveGrade(entry, today, names) == name) {
-                sheet.entries[index] = entry.copy(
+        val nextNames = names.toMutableList().apply { removeAt(index) }
+        sheet.entries.forEachIndexed { i, entry ->
+            val before = effectiveGrade(entry, today, names)
+            if (before == name) {
+                sheet.entries[i] = entry.copy(
                     grade = GradeRules.UNGROUPED_LABEL,
                     orphanOf = name
                 )
+            } else if (entry.grade == null && effectiveGrade(entry, today, nextNames) != before) {
+                // 删掉的是排在它前面的年级 → 编码推演的位置变了：把当前年级钉住
+                sheet.entries[i] = entry.copy(grade = before)
             }
         }
-        sheet.grades.removeAt(sheet.grades.lastIndex)
+        sheet.grades.removeAt(index)
         writeSheet(sheet)
         return load(today)
     }

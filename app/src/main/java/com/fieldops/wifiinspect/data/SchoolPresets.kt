@@ -227,6 +227,33 @@ object SchoolPresetRules {
         return presets.copy(prefixByBuilding = next)
     }
 
+    /**
+     * 按用户拖出来的顺序重排楼栋（1.24.0）：只改 [SchoolPresets.buildings] 的顺序，
+     * 楼层 / 前缀绑定挂的是楼栋名，不变。
+     *
+     * 传进来的顺序里认不出的名字忽略、重复的只留第一次；原预设里没提到的楼栋按原顺序补在末尾，
+     * 保证不会因为一次拖拽丢楼栋。
+     */
+    fun reorderBuildings(presets: SchoolPresets, ordered: List<String>): SchoolPresets {
+        val byKey = LinkedHashMap<String, String>()
+        presets.buildings.forEach { building ->
+            val key = normalizeBuilding(building).lowercase(java.util.Locale.US)
+            if (key.isNotEmpty()) byKey.putIfAbsent(key, building)
+        }
+        val next = ArrayList<String>(presets.buildings.size)
+        val used = HashSet<String>()
+        ordered.forEach { raw ->
+            val key = normalizeBuilding(raw).lowercase(java.util.Locale.US)
+            val canonical = byKey[key] ?: return@forEach
+            if (used.add(key)) next += canonical
+        }
+        presets.buildings.forEach { building ->
+            val key = normalizeBuilding(building).lowercase(java.util.Locale.US)
+            if (key.isNotEmpty() && used.add(key)) next += building
+        }
+        return presets.copy(buildings = next)
+    }
+
     /** 删除楼栋：挂在它下面的楼层和前缀绑定一起清掉（不留孤儿配置）。 */
     fun removeBuilding(presets: SchoolPresets, building: String): SchoolPresets {
         val key = normalizeBuilding(building)

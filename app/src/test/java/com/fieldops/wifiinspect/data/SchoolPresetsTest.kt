@@ -407,4 +407,40 @@ class SchoolPresetsTest {
         assertEquals(presets, result.presets)
         assertEquals(listOf("1楼", "2楼", "3楼", "4楼", "5楼"), SchoolPresetRules.presetFloorNames())
     }
+
+    // ---------------------------------------------------------------- 1.24.0 楼栋拖动排序
+
+    @Test
+    fun `重排楼栋_按拖出来的顺序_楼层和前缀绑定跟着楼栋走`() {
+        val base = SchoolPresets(
+            buildings = listOf("1号楼", "2号楼", "3号楼"),
+            ssidPrefixes = listOf("HYZ-"),
+            floorsByBuilding = mapOf("1号楼" to listOf("1楼", "2楼")),
+            prefixByBuilding = mapOf("1号楼" to "HYZ-")
+        )
+        val reordered = SchoolPresetRules.reorderBuildings(base, listOf("3号楼", "1号楼", "2号楼"))
+        assertEquals(listOf("3号楼", "1号楼", "2号楼"), reordered.buildings)
+        // 楼层和前缀绑定挂的是楼栋名，换顺序不丢
+        assertEquals(listOf("1楼", "2楼"), reordered.floorsOf("1号楼"))
+        assertEquals("HYZ-", reordered.prefixOf("1号楼"))
+    }
+
+    @Test
+    fun `重排楼栋_没提到的补末尾_认不出的忽略_重复只留第一次`() {
+        val base = SchoolPresets(buildings = listOf("1号楼", "2号楼", "3号楼"))
+        val reordered = SchoolPresetRules.reorderBuildings(
+            base,
+            listOf("3号楼", "9号楼", " 3号楼 ", "1号楼")
+        )
+        assertEquals(listOf("3号楼", "1号楼", "2号楼"), reordered.buildings)
+        // 空清单 / 全认不出 → 原顺序保持不变，不会丢楼栋
+        assertEquals(
+            listOf("1号楼", "2号楼", "3号楼"),
+            SchoolPresetRules.reorderBuildings(base, emptyList()).buildings
+        )
+        assertEquals(
+            listOf("1号楼", "2号楼", "3号楼"),
+            SchoolPresetRules.reorderBuildings(base, listOf("不存在")).buildings
+        )
+    }
 }

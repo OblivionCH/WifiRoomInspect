@@ -1,8 +1,16 @@
 package com.fieldops.wifiinspect.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -13,12 +21,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.fieldops.wifiinspect.data.CrashLog
 import com.fieldops.wifiinspect.data.RoomInfo
 import com.fieldops.wifiinspect.data.SchoolEntry
 import com.fieldops.wifiinspect.data.SchoolPresetStore
@@ -58,6 +72,13 @@ fun AppRoot() {
         }
         updateLifecycleOwner.lifecycle.addObserver(observer)
         onDispose { updateLifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // 上次运行时有没有留下闪退记录（有就弹出来让用户复制发给开发者）
+    var crashText by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(appContext) {
+        val text = withContext(Dispatchers.IO) { CrashLog.consume(appContext.filesDir) }
+        if (!text.isNullOrBlank()) crashText = text
     }
 
     /** null = 还在读注册表（首次升级要从老数据复制，可能要几秒）。 */
@@ -164,6 +185,38 @@ fun AppRoot() {
         onDismiss = updateVm::dismiss,
         onSaveSource = updateVm::saveSource
     )
+
+    crashText?.let { text ->
+        val clipboard = LocalClipboardManager.current
+        AlertDialog(
+            onDismissRequest = { crashText = null },
+            title = { Text("上次运行闪退了") },
+            text = {
+                Column(Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState())) {
+                    Text(
+                        text = "下面这段错误记录可以复制发给开发者定位问题：",
+                        fontSize = 12.sp
+                    )
+                    Text("\n")
+                    SelectionContainer {
+                        Text(text = text, fontSize = 11.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(text))
+                        crashText = null
+                        showMessage("已复制闪退记录")
+                    }
+                ) { Text("复制") }
+            },
+            dismissButton = {
+                TextButton(onClick = { crashText = null }) { Text("关闭") }
+            }
+        )
+    }
 }
 
 /**
@@ -296,7 +349,8 @@ private fun SchoolApp(
             onApplyMigration = { plan, message -> vm.applyMigration(plan, message) },
             onOpenSchoolPicker = { showSchoolPicker = true },
             onOpenFeishu = { showFeishu = true },
-            onApplyMeta = { patch, note -> vm.applyRoomMeta(patch, note) }
+            onApplyMeta = { patch, note -> vm.applyRoomMeta(patch, note) },
+            onReorderBuildings = vm::reorderBuildings
         )
 
 

@@ -36,6 +36,7 @@ import com.fieldops.wifiinspect.data.ProbeStage
 import com.fieldops.wifiinspect.data.RoomGroups
 import com.fieldops.wifiinspect.data.RoomInfo
 import com.fieldops.wifiinspect.data.RoomMetaStore
+import com.fieldops.wifiinspect.data.SchoolPresetRules
 import com.fieldops.wifiinspect.data.SchoolPresetStore
 import com.fieldops.wifiinspect.data.SchoolPresets
 import com.fieldops.wifiinspect.data.RoomMarks
@@ -655,20 +656,28 @@ class InspectionViewModel(
     }
 
     /**
-     * 删除最后一个年级（1.22.0）：里面的班不会被删，而是进入「未分组」。
-     * 顺序规则与错误信息在 [ClassRepository.removeGrade] / [GradeRules.gradeRemovalError] 里。
+     * 删除任意一个年级（1.22.0 起独立于班数；1.24.0 起不再限制只能删最后一个）：
+     * 里面的班不会被删，而是进入「未分组」；删中间 / 前面的年级时，后面年级里靠编码
+     * 推演的班固定在当前年级。规则与错误信息在 [ClassRepository.removeGrade] /
+     * [GradeRules.gradeRemovalError] 里。
      */
     fun removeGrade(name: String) {
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
+                    val beforeDefs = classRepository.gradeDefs()
                     val moved = classRepository.load().count { it.grade == name }
                     val classes = classRepository.removeGrade(name)
-                    Triple(classes, classRepository.gradeDefs(), moved)
+                    val wasLast = beforeDefs.lastOrNull() == name
+                    Triple(classes, classRepository.gradeDefs(), moved to wasLast)
                 }
             }
-            result.onSuccess { (classes, defs, moved) ->
-                val tail = if (moved > 0) "，$moved 个班进入「未分组」" else ""
+            result.onSuccess { (classes, defs, extra) ->
+                val (moved, wasLast) = extra
+                val tail = buildString {
+                    if (moved > 0) append("，$moved 个班进入「未分组」")
+                    if (!wasLast) append("，排在后面的年级已固定为当前年级")
+                }
                 _state.update {
                     it.copy(
                         classes = classes,
@@ -679,6 +688,27 @@ class InspectionViewModel(
             }.onFailure { error ->
                 _state.update { it.copy(message = error.message ?: "删除失败") }
             }
+        }
+    }
+
+    /**
+     * 按用户在「批量填入楼层分组」里拖出来的顺序重排楼栋预设（1.24.0），
+     * 落盘到 `school-meta.json`，楼层 / 前缀绑定不受影响。
+     */
+    fun reorderBuildings(ordered: List<String>) {
+        viewModelScope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                runCatching {
+                    val current = presetStore.load()
+                    val next = SchoolPresetRules.reorderBuildings(current, ordered)
+                    presetStore.save(next)
+                }.getOrNull()
+            }
+            if (saved == null) {
+                _state.update { it.copy(message = "保存楼栋顺序失败") }
+                return@launch
+            }
+            _state.update { it.copy(presets = saved, message = "已调整楼栋顺序") }
         }
     }
 

@@ -16,7 +16,10 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -31,8 +34,11 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -50,6 +56,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.fieldops.wifiinspect.data.FloorPicker
 import com.fieldops.wifiinspect.data.RoomGroups
@@ -138,7 +145,7 @@ internal fun SsidMapDialog(
                         classes = classes,
                         ssidMap = ssidMap,
                         groupMap = groupMap,
-                        prefixes = prefixes,
+                        presets = presets,
                         onOpenBatchFill = onOpenBatchFill,
                         onApply = onApply,
                         onDismiss = onDismiss
@@ -174,12 +181,17 @@ private fun EditTable(
     classes: List<RoomInfo>,
     ssidMap: Map<String, String>,
     groupMap: Map<String, String>,
-    prefixes: List<String>,
+    presets: SchoolPresets,
     onOpenBatchFill: (() -> Unit)?,
     onApply: (RoomMetaPatch, String?) -> Unit,
     onDismiss: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
+    val prefixes = presets.ssidPrefixes
+    // 1.24.0：分组输入框右侧 ▾ 的下拉选项 = 学校预设里的楼栋 / 楼层（拍平后的分组值）
+    val presetGroups = remember(presets) {
+        runCatching { RoomGroups.presetNames(presets) }.getOrElse { emptyList() }
+    }
     // 草稿只在打开弹窗（或班级清单变化）时按当前值初始化一次：
     // 1.22.0 起「分组 ×」会立刻调 onApply 清掉已保存的分组，不能因此把别的行还没保存的草稿冲掉
     val ssidDraft = remember(classes) {
@@ -210,6 +222,18 @@ private fun EditTable(
                 }
             }
         }
+        Text(
+            text = if (presetGroups.isEmpty()) {
+                "每行「楼层 / 分组」可直接手写；去学校列表「管理 → 预设」设好楼栋 / 楼层后，" +
+                    "这里还能点 ▾ 从预设里选。"
+            } else {
+                "每行「楼层 / 分组」可手写，也可点右侧 ▾ 从楼层预设里选（共 ${presetGroups.size} 个）。"
+            },
+            fontSize = 10.sp,
+            lineHeight = 14.sp,
+            color = scheme.onSurfaceVariant,
+            modifier = Modifier.padding(bottom = 6.dp)
+        )
         if (prefixes.isNotEmpty()) {
             PrefixChips(
                 prefixes = prefixes,
@@ -249,7 +273,7 @@ private fun EditTable(
             )
             Spacer(Modifier.width(6.dp))
             Text(
-                "楼层 / 分组（× 清除）",
+                "楼层 / 分组（▾ 预设 · × 清除）",
                 fontSize = 10.sp,
                 color = scheme.onSurfaceVariant,
                 modifier = Modifier.weight(0.95f)
@@ -290,12 +314,14 @@ private fun EditTable(
                         Modifier.weight(0.95f),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        InlineField(
+                        GroupField(
                             value = groupDraft[room.id].orEmpty(),
                             onValueChange = {
                                 groupDraft[room.id] = it
                                 notice = null
                             },
+                            options = presetGroups,
+                            onPicked = { notice = null },
                             modifier = Modifier.weight(1f)
                         )
                         val hasGroup = !groupDraft[room.id].isNullOrBlank()
@@ -520,18 +546,18 @@ private fun PasteTable(
 }
 
 /**
- * 「按规律批量设 WiFi」弹窗（1.15.0；1.22.0 重排布局）。
+ * 「按规律批量设 WiFi」弹窗（1.15.0；1.22.0 / 1.24.0 两次加固闪退）。
  *
  * 先选一个楼层 / 路线分组（分组在「WiFi 对应表」或详情页里设），再填一个命名规律模板，
  * 下面实时预览每个班生成什么（已有旧值的标出来、有错的直接写原因），确认后才写入。
  *
- * 1.22.0 闪退加固：弹窗文本槽外层是 AlertDialog 的 weight(fill=false) 槽位，里面再塞
- * LazyColumn / horizontalScroll 这类可滚动组件（以及同一方向嵌套滚动）在部分机型上会
- * 直接抛「Vertically scrollable component was measured with an infinity maximum height
- * constraints」。现在整块只留**一个**纵向滚动 Column（限高 460dp），分组 / 前缀胶囊
- * 改成 FlowRow 自动折行，预览列表用普通 Column 逐行画 —— 不再有 LazyColumn / 横向滚动。
- * 另外分组是按 `groupMap` 过滤出来的，组里的每个班都一定设过分组；就算有班没设楼层，
- * [SsidTemplate.plan] 也只会把那一行标红「这个班还没设楼层/分组」，不会崩。
+ * 1.24.0：真机反馈 1.22.0 的 AlertDialog 版本仍会闪退。这次把整页改成和
+ * 「批量填入楼层分组」同一种**全屏 Dialog + Surface + Column + LazyColumn**（那条路径已在
+ * 真机验证稳定），不再用 AlertDialog 的文本槽 / 嵌套限高滚动；分组列表、模板、预览各自
+ * 作为 LazyColumn 的一项，预览逐行按 room.id 做 key。同时所有计算（分组名列表、前缀绑定、
+ * 模板预填、[SsidTemplate.plan]）都包了 `runCatching`：数据再脏也只显示提示 / 空列表，
+ * 不会在点击时崩掉。若仍闪退，App 会把异常堆栈记到 `filesDir/last_crash.txt`，
+ * 下次打开弹窗可一键复制（见 [com.fieldops.wifiinspect.data.CrashLog]）。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -546,14 +572,16 @@ internal fun SsidRuleDialog(
 ) {
     val scheme = MaterialTheme.colorScheme
     val prefixes = presets.ssidPrefixes
-    // 1.21.0：分组列表用上学校预设的楼栋 / 路线 —— 预设里设过、但还没有班归入的
-    // 分组也列出来（选中显示 0 个班），不再只列已经在用的分组。
+    // 1.24.0：全屏 Dialog 布局（不再嵌 AlertDialog / 嵌套滚动），计算全部兜底
     val groups = remember(classes, groupMap, presets) {
-        RoomGroups.names(classes, presets) { groupMap[it.id] }
+        runCatching { RoomGroups.names(classes, presets) { groupMap[it.id] } }
+            .getOrElse { emptyList() }
     }
     var selected by remember(groups) { mutableStateOf(groups.firstOrNull().orEmpty()) }
     var template by remember(groups, presets) {
-        mutableStateOf(prefillTemplate(presets, groups.firstOrNull()))
+        mutableStateOf(
+            runCatching { prefillTemplate(presets, groups.firstOrNull()) }.getOrDefault("")
+        )
     }
     val rooms = remember(classes, groupMap, selected) {
         if (selected.isEmpty()) {
@@ -563,167 +591,221 @@ internal fun SsidRuleDialog(
         }
     }
     val plan = remember(template, rooms, groupMap) {
-        SsidTemplate.plan(template, rooms) { groupMap[it.id] }
+        runCatching {
+            val p = SsidTemplate.plan(template, rooms) { groupMap[it.id] }
+            // LazyColumn 的 key 必须唯一：清单就算被改出重复 id，也不让预览列表崩
+            p.copy(rows = p.rows.distinctBy { it.room.id })
+        }.getOrElse { SsidTemplate.Plan("生成预览出错，请换个模板再试", emptyList()) }
     }
 
-    AlertDialog(
+    Dialog(
         onDismissRequest = onDismiss,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 8.dp),
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-        title = { Text("按楼层规律设 WiFi") },
-        text = {
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = scheme.background
+        ) {
             Column(
                 Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 460.dp)
-                    .verticalScroll(rememberScrollState())
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
             ) {
-                if (groups.isEmpty()) {
-                    Text(
-                        text = "还没有班级设过楼层 / 路线分组。先在「WiFi 对应表」的逐班编辑里" +
-                            "（或班级详情页的「手动设置」里）给班级填上分组，再回来按规律批量生成。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = scheme.onSurfaceVariant
-                    )
-                } else {
-                    Text("给哪个分组的班级设", fontSize = 11.sp, color = scheme.onSurfaceVariant)
-                    Spacer(Modifier.height(4.dp))
-                    FlowRow(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        groups.forEach { group ->
-                            val bound = FloorPicker.boundPrefix(presets, group)
-                            TabChip(
-                                label = if (bound != null) "$group · $bound" else group,
-                                selected = group == selected,
-                                onClick = {
-                                    selected = group
-                                    // 1.20.0：这个分组绑了楼层前缀、模板还空着 → 顺手打底
-                                    if (template.isBlank() && bound != null) {
-                                        template = FloorPicker.templateForPrefix(bound)
-                                    }
-                                }
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    Text("命名规律", fontSize = 11.sp, color = scheme.onSurfaceVariant)
-                    Spacer(Modifier.height(4.dp))
-                    OutlinedTextField(
-                        value = template,
-                        onValueChange = { template = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        placeholder = {
-                            Text(SsidTemplate.EXAMPLE, style = MaterialTheme.typography.labelSmall)
-                        },
-                        textStyle = MaterialTheme.typography.bodySmall
-                    )
-                    if (prefixes.isNotEmpty()) {
-                        Spacer(Modifier.height(6.dp))
-                        PrefixChips(
-                            prefixes = prefixes,
-                            current = template,
-                            label = "前缀预设（点一下加到模板最前面）",
-                            onPick = { prefix ->
-                                template = SchoolPresetRules.applyPrefix(template, prefix, prefixes)
-                            }
-                        )
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "{floor} 分组名 · {code} 班号 · {no} 两位班序号 · {n} 班序号 · " +
-                            "{idx} 组内两位序号 · {i} 组内序号",
-                        fontSize = 10.sp,
-                        lineHeight = 14.sp,
-                        color = scheme.onSurfaceVariant
-                    )
-                    plan.templateError?.let {
-                        Spacer(Modifier.height(4.dp))
-                        Text(it, color = scheme.error, style = MaterialTheme.typography.labelSmall)
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = buildString {
-                            append("「$selected」共 ${rooms.size} 个班")
-                            if (plan.hasWork) append("，将写入 ${plan.validRows.size} 个")
-                        },
-                        fontSize = 11.sp,
-                        color = scheme.onSurfaceVariant
-                    )
-                    if (rooms.isEmpty()) {
-                        Spacer(Modifier.height(4.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
                         Text(
-                            text = "这个分组现在还没有班级：到「WiFi 对应表 → 批量填入」或「逐班编辑」" +
-                                "把班级分到它下面，再回来按规律生成。",
+                            text = "按规律设 WiFi",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "① 选分组 → ② 填命名规律 → ③ 核对预览后写入",
                             fontSize = 10.sp,
-                            lineHeight = 14.sp,
                             color = scheme.onSurfaceVariant
                         )
+                    }
+                    TextButton(onClick = onDismiss) { Text("取消") }
+                }
+                Spacer(Modifier.height(8.dp))
+
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (groups.isEmpty()) {
+                        item(key = "empty-groups") {
+                            Text(
+                                text = "还没有班级设过楼层 / 路线分组。先在「WiFi 对应表」的逐班编辑里" +
+                                    "（或班级详情页的「手动设置」里）给班级填上分组，再回来按规律批量生成。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant
+                            )
+                        }
                     } else {
-                        Spacer(Modifier.height(4.dp))
-                        plan.rows.forEach { row ->
-                            Row(
-                                Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
+                        item(key = "groups") {
+                            Column {
                                 Text(
-                                    text = row.room.fullName,
+                                    text = "① 给哪个分组的班级设",
                                     fontSize = 11.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.width(80.dp)
+                                    color = scheme.onSurfaceVariant
                                 )
-                                Text("→", fontSize = 11.sp, color = scheme.onSurfaceVariant)
-                                Spacer(Modifier.width(4.dp))
-                                if (row.ssid != null) {
-                                    val existed = ssidMap[row.room.id]
-                                    val changed = existed != null && existed != row.ssid
+                                Spacer(Modifier.height(4.dp))
+                                FlowRow(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    groups.forEach { group ->
+                                        val bound = runCatching {
+                                            FloorPicker.boundPrefix(presets, group)
+                                        }.getOrNull()
+                                        TabChip(
+                                            label = if (bound != null) "$group · $bound" else group,
+                                            selected = group == selected,
+                                            onClick = {
+                                                selected = group
+                                                // 1.20.0：这个分组绑了楼层前缀、模板还空着 → 顺手打底
+                                                if (template.isBlank() && bound != null) {
+                                                    template = FloorPicker.templateForPrefix(bound)
+                                                }
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        item(key = "template") {
+                            Column {
+                                Text("② 命名规律", fontSize = 11.sp, color = scheme.onSurfaceVariant)
+                                Spacer(Modifier.height(4.dp))
+                                OutlinedTextField(
+                                    value = template,
+                                    onValueChange = { template = it },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    singleLine = true,
+                                    placeholder = {
+                                        Text(
+                                            SsidTemplate.EXAMPLE,
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    },
+                                    textStyle = MaterialTheme.typography.bodySmall
+                                )
+                                if (prefixes.isNotEmpty()) {
+                                    Spacer(Modifier.height(6.dp))
+                                    PrefixChips(
+                                        prefixes = prefixes,
+                                        current = template,
+                                        label = "前缀预设（点一下加到模板最前面）",
+                                        onPick = { prefix ->
+                                            template = runCatching {
+                                                SchoolPresetRules.applyPrefix(template, prefix, prefixes)
+                                            }.getOrDefault(template)
+                                        }
+                                    )
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = "{floor} 分组名 · {code} 班号 · {no} 两位班序号 · {n} 班序号 · " +
+                                        "{idx} 组内两位序号 · {i} 组内序号",
+                                    fontSize = 10.sp,
+                                    lineHeight = 14.sp,
+                                    color = scheme.onSurfaceVariant
+                                )
+                                plan.templateError?.let {
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(it, color = scheme.error, style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                        item(key = "summary") {
+                            Text(
+                                text = buildString {
+                                    append("「$selected」共 ${rooms.size} 个班")
+                                    if (plan.hasWork) append("，将写入 ${plan.validRows.size} 个")
+                                },
+                                fontSize = 11.sp,
+                                color = scheme.onSurfaceVariant
+                            )
+                        }
+                        if (rooms.isEmpty()) {
+                            item(key = "empty-rooms") {
+                                Text(
+                                    text = "这个分组现在还没有班级：到「WiFi 对应表 → 批量填入」或「逐班编辑」" +
+                                        "把班级分到它下面，再回来按规律生成。",
+                                    fontSize = 10.sp,
+                                    lineHeight = 14.sp,
+                                    color = scheme.onSurfaceVariant
+                                )
+                            }
+                        } else {
+                            items(items = plan.rows, key = { it.room.id }) { row ->
+                                Row(
+                                    Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
                                     Text(
-                                        text = if (changed) "${row.ssid}（原 $existed）" else row.ssid!!,
+                                        text = row.room.fullName,
                                         fontSize = 11.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = if (existed == null) scheme.primary else scheme.onSurface,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier.width(80.dp)
                                     )
-                                } else {
-                                    Text(
-                                        text = row.error.orEmpty(),
-                                        fontSize = 10.sp,
-                                        color = scheme.error,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
+                                    Text("→", fontSize = 11.sp, color = scheme.onSurfaceVariant)
+                                    Spacer(Modifier.width(4.dp))
+                                    val ssid = row.ssid
+                                    if (ssid != null) {
+                                        val existed = ssidMap[row.room.id]
+                                        val changed = existed != null && existed != ssid
+                                        Text(
+                                            text = if (changed) "$ssid（原 $existed）" else ssid,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = if (existed == null) scheme.primary else scheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    } else {
+                                        Text(
+                                            text = row.error.orEmpty(),
+                                            fontSize = 10.sp,
+                                            color = scheme.error,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = plan.hasWork,
-                onClick = {
-                    val patch = RoomMetaPatch(
-                        setSsids = plan.validRows.associate { it.room.id to it.ssid!! }
+                Spacer(Modifier.height(8.dp))
+                Button(
+                    enabled = plan.hasWork,
+                    onClick = {
+                        val patch = RoomMetaPatch(
+                            setSsids = plan.validRows.associate { it.room.id to it.ssid.orEmpty() }
+                        )
+                        onApply(patch, "已按规律给「$selected」的 ${patch.setSsids.size} 个班写入 WiFi 名")
+                        onDismiss()
+                    },
+                    modifier = Modifier.fillMaxWidth().height(42.dp)
+                ) {
+                    Text(
+                        text = if (plan.hasWork) "写入 ${plan.validRows.size} 个" else "写入",
+                        fontSize = 13.sp
                     )
-                    onApply(patch, "已按规律给「$selected」的 ${patch.setSsids.size} 个班写入 WiFi 名")
-                    onDismiss()
                 }
-            ) { Text(if (plan.hasWork) "写入 ${plan.validRows.size} 个" else "写入") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
+            }
         }
-    )
+    }
 }
 
 /** 打开弹窗时，首个分组绑了前缀就直接把模板填成 `HYZ-{code}` 的样子。 */
@@ -773,6 +855,85 @@ private fun InlineField(
             .background(scheme.surfaceVariant.copy(alpha = 0.55f))
             .padding(horizontal = 6.dp, vertical = 8.dp)
     )
+}
+
+/**
+ * 「楼层 / 分组」小输入框 + 右侧 ▾ 下拉（1.24.0）：既能手写任意分组名，也能从学校预设的
+ * 楼栋 / 楼层里点选（选项来自 [RoomGroups.presetNames]，例如「1号楼 1楼」「3楼」）。
+ */
+@Composable
+private fun GroupField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    options: List<String>,
+    onPicked: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val scheme = MaterialTheme.colorScheme
+    var expanded by remember { mutableStateOf(false) }
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(6.dp))
+                .background(scheme.surfaceVariant.copy(alpha = 0.55f))
+                .padding(horizontal = 6.dp, vertical = 8.dp)
+        ) {
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodySmall.copy(
+                    color = scheme.onSurface,
+                    fontSize = 12.sp
+                ),
+                modifier = Modifier.fillMaxWidth(),
+                decorationBox = { inner ->
+                    Box {
+                        if (value.isEmpty()) {
+                            Text(
+                                text = "楼层 / 分组",
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                                color = scheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                maxLines = 1
+                            )
+                        }
+                        inner()
+                    }
+                }
+            )
+        }
+        Box {
+            Text(
+                text = "▾",
+                fontSize = 14.sp,
+                color = scheme.primary,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable { expanded = true }
+                    .padding(horizontal = 4.dp, vertical = 6.dp)
+            )
+            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                if (options.isEmpty()) {
+                    DropdownMenuItem(
+                        text = { Text("还没设楼层预设（去学校「管理 → 预设」里加）", fontSize = 12.sp) },
+                        onClick = { expanded = false }
+                    )
+                } else {
+                    options.forEach { option ->
+                        DropdownMenuItem(
+                            text = { Text(option, fontSize = 12.sp) },
+                            onClick = {
+                                onValueChange(option)
+                                expanded = false
+                                onPicked()
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 /**
