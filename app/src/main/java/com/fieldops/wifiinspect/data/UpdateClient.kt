@@ -15,8 +15,8 @@ import kotlinx.coroutines.CancellationException
  * 而升级检查只需要走系统默认网络 —— 检查更新是用户主动发起的短请求，
  * 多链路切换只会让「没网」这件事拖上几十秒才报出来。
  *
- * **GitHub 不稳定时走镜像**（见 [UpdateMirror]）：读清单 / 下安装包都按
- * 「自定义镜像（若填了）→ 直连 → 内置镜像」逐条尝试；`update.json` 优先走
+ * **GitHub 直连不稳，默认先走镜像**（见 [UpdateMirror]）：读清单 / 下安装包都按
+ * 「自定义镜像（若填了）→ 内置镜像 → 直连（最后兜底）」逐条尝试；`update.json` 优先走
  * `releases/latest/download/update.json` 固定地址（不碰易限流的 GitHub API），
  * 只有这个地址取不到（旧发布没挂 `update.json`）才退回 API 解析。
  *
@@ -34,7 +34,7 @@ class UpdateClient(
      * 读默认发布源（GitHub Releases 最新正式版）。
      *
      * 顺序：
-     * 1. 固定地址 `releases/latest/download/update.json`（直连 + 镜像）：最新发布只要附了
+     * 1. 固定地址 `releases/latest/download/update.json`（自定义镜像若填 / 内置镜像 → 直连兜底）：最新发布只要附了
      *    `update.json` 就一步到位，不依赖 `api.github.com`，也不吃未登录 60 次/时的限流；
      * 2. 上面全失败再走 GitHub API `releases/latest`（兼容没挂 `update.json` 的旧发布：
      *    有 `update.json` 资产就以它为准，否则从 tag / 正文 / apk 资产凑一份）。
@@ -66,7 +66,7 @@ class UpdateClient(
         }
     }
 
-    /** 读自定义 `update.json` 直链（GitHub release 资产且直连失败时同样试镜像）。 */
+    /** 读自定义 `update.json` 直链（GitHub release 资产同样按镜像 → 直连尝试）。 */
     fun fetchManifest(url: String, mirrorPrefix: String = ""): UpdateRelease {
         if (!UpdateManifest.isHttpUrl(url)) throw UpdateException(UpdateError.BAD_MANIFEST)
         val routes = UpdateMirror.routes(url, mirrorPrefix)
@@ -86,13 +86,13 @@ class UpdateClient(
     /**
      * 下载安装包到 [target]，边下边回调进度，下完校验大小与 SHA-256。
      *
-     * 线路按 [UpdateMirror.routes] 顺序尝试（直连失败自动换镜像）；每条线路都从 0 重下，
+     * 线路按 [UpdateMirror.routes] 顺序尝试（自定义 / 内置镜像失败自动换下一条，直连最后兜底）；每条线路都从 0 重下，
      * 失败 / 校验不过立刻删掉 [target] 再换下一条 —— 半个包留在盘上，下次可能被当成下好的复用。
      * 镜像传坏了也会在 `verify` 失败后换下一条，不会装进手机。
      *
      * @param onProgress 参数是（已下载字节, 总字节；总字节未知时为 0）
      * @param cancelled 返回 true 时中途停止
-     * @param mirrorPrefix 用户自定义镜像前缀；空串 = 直连失败只试内置镜像
+     * @param mirrorPrefix 用户自定义镜像前缀；空串 = 先试内置镜像、直连兜底
      * @param onAttempt 每条线路开始前回调（第几条，从 0 起；线路说明），给界面提示换镜像用
      */
     fun download(

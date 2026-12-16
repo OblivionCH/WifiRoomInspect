@@ -11,8 +11,8 @@ import org.junit.Test
  * GitHub 下载镜像：线路生成、前缀拼装与校验、只代理 GitHub 发布资产。
  *
  * 镜像只是「换条路再下一次」——每一步最终都要过清单的 size + sha256，
- * 所以这里钉住的是：别把非 GitHub 地址乱加前缀、自定义镜像优先且不重复、
- * 坏前缀（会把地址拼成非法 URL）在保存前就挡住。
+ * 所以这里钉住的是：别把非 GitHub 地址乱加前缀、自定义镜像最优先且不重复、
+ * 内置镜像排在直连前面（直连最后兜底）、坏前缀（会把地址拼成非法 URL）在保存前就挡住。
  */
 class UpdateMirrorTest {
 
@@ -45,29 +45,46 @@ class UpdateMirrorTest {
     }
 
     @Test
-    fun `默认顺序是直连后内置镜像`() {
+    fun `默认顺序是先内置镜像 直连兜底`() {
         val routes = UpdateMirror.routes(apk)
         assertEquals(1 + UpdateMirror.DEFAULT_PREFIXES.size, routes.size)
-        assertEquals(apk, routes[0].url)
-        assertFalse(routes[0].mirror)
-        assertEquals("https://ghfast.top/$apk", routes[1].url)
-        assertEquals("镜像 ghfast.top", routes[1].label)
-        assertTrue(routes[1].mirror)
-        assertEquals("https://gh-proxy.com/$apk", routes[2].url)
-        assertEquals("https://gh-proxy.org/$apk", routes[3].url)
+        assertEquals("https://ghfast.top/$apk", routes[0].url)
+        assertEquals("镜像 ghfast.top", routes[0].label)
+        assertTrue(routes[0].mirror)
+        assertEquals("https://gh-proxy.com/$apk", routes[1].url)
+        assertEquals("https://gh-proxy.org/$apk", routes[2].url)
+        assertEquals(apk, routes.last().url)
+        assertEquals("直连", routes.last().label)
+        assertFalse(routes.last().mirror)
         routes.forEach { assertTrue(UpdateManifest.isHttpUrl(it.url)) }
     }
 
     @Test
-    fun `自定义镜像排最前 再直连 再内置`() {
+    fun `自定义镜像排最前 再内置 最后直连`() {
         val routes = UpdateMirror.routes(apk, "https://my.proxy/?url={url}")
         assertEquals(2 + UpdateMirror.DEFAULT_PREFIXES.size, routes.size)
         assertEquals("https://my.proxy/?url=$apk", routes[0].url)
         assertEquals("镜像 my.proxy", routes[0].label)
         assertTrue(routes[0].mirror)
-        assertEquals(apk, routes[1].url)
-        assertFalse(routes[1].mirror)
-        assertEquals("https://ghfast.top/$apk", routes[2].url)
+        assertEquals("https://ghfast.top/$apk", routes[1].url)
+        assertEquals("https://gh-proxy.com/$apk", routes[2].url)
+        assertEquals("https://gh-proxy.org/$apk", routes[3].url)
+        assertEquals(apk, routes.last().url)
+        assertEquals("直连", routes.last().label)
+        assertFalse(routes.last().mirror)
+    }
+
+    @Test
+    fun `国内网络下直连永远排最后兜底`() {
+        listOf("", "https://my.proxy/?url={url}", "https://ghfast.top/", "ftp://bad.mirror/").forEach { custom ->
+            val routes = UpdateMirror.routes(apk, custom)
+            val last = routes.last()
+            assertEquals(apk, last.url)
+            assertEquals("直连", last.label)
+            assertFalse(last.mirror)
+            assertTrue(routes.dropLast(1).isNotEmpty())
+            assertTrue(routes.dropLast(1).all { it.mirror })
+        }
     }
 
     @Test
@@ -75,7 +92,8 @@ class UpdateMirrorTest {
         val routes = UpdateMirror.routes(apk, "  https://ghfast.top/  ")
         assertEquals(1 + UpdateMirror.DEFAULT_PREFIXES.size, routes.size)
         assertEquals("https://ghfast.top/$apk", routes[0].url)
-        assertEquals(apk, routes[1].url)
+        assertEquals("https://gh-proxy.com/$apk", routes[1].url)
+        assertEquals(apk, routes.last().url)
         assertEquals(1, routes.count { it.url == "https://ghfast.top/$apk" })
     }
 
@@ -83,7 +101,9 @@ class UpdateMirrorTest {
     fun `非法自定义前缀被忽略`() {
         val routes = UpdateMirror.routes(apk, "ftp://bad.mirror/")
         assertEquals(1 + UpdateMirror.DEFAULT_PREFIXES.size, routes.size)
-        assertEquals(apk, routes[0].url)
+        assertEquals("https://ghfast.top/$apk", routes[0].url)
+        assertEquals(apk, routes.last().url)
+        assertFalse(routes.last().mirror)
         val spaced = UpdateMirror.routes(apk, "https://bad mirror/")
         assertEquals(routes.size, spaced.size)
         assertTrue(spaced.none { it.url.contains("bad") })
@@ -109,7 +129,9 @@ class UpdateMirrorTest {
         val latest = "https://github.com/OblivionCH/WifiRoomInspect/releases/latest/download/update.json"
         val routes = UpdateMirror.routes(latest)
         assertEquals(1 + UpdateMirror.DEFAULT_PREFIXES.size, routes.size)
-        assertEquals("https://ghfast.top/$latest", routes[1].url)
+        assertEquals("https://ghfast.top/$latest", routes[0].url)
+        assertEquals(latest, routes.last().url)
+        assertFalse(routes.last().mirror)
     }
 
     @Test

@@ -6,8 +6,8 @@ package com.fieldops.wifiinspect.data
  * 清单默认留空 = 走 GitHub Releases（仓库 `OblivionCH/WifiRoomInspect` 的最新发布）。
  * 填了地址就**完全覆盖默认**：适合 GitHub 访问慢、或者想自己放一份清单到校内服务器的场景。
  *
- * 镜像前缀默认留空 = 直连 GitHub 失败后自动换内置镜像（见 [UpdateMirror]）；
- * 填了就**先走这个镜像**（适合学校有自己搭的 GitHub 加速，或内置镜像都连不上）。
+ * 镜像前缀默认留空 = 按内置镜像 → 直连（最后兜底）的顺序自动尝试（见 [UpdateMirror]）；
+ * 填了就**最先走这个镜像**（适合学校有自己搭的 GitHub 加速，或内置镜像都连不上）。
  *
  * 单独一个 SharedPreferences 文件（`update_prefs`），和飞书凭证、测试 App 选择都分开：
  * 清测试配置不会把更新源一起清掉。
@@ -22,7 +22,7 @@ class UpdateConfig(private val store: KeyValueStore) {
         if (clean.isEmpty()) store.remove(KEY_MANIFEST_URL) else store.putString(KEY_MANIFEST_URL, clean)
     }
 
-    /** 自定义镜像前缀；空串表示直连失败时只用内置镜像。 */
+    /** 自定义镜像前缀；空串表示先用内置镜像、直连兜底。 */
     fun mirrorPrefix(): String = store.getString(KEY_MIRROR_PREFIX)?.trim().orEmpty()
 
     fun saveMirrorPrefix(prefix: String) {

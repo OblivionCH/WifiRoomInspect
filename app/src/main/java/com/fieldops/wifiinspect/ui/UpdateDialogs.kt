@@ -315,7 +315,7 @@ private fun SourceLink(onClick: () -> Unit) {
 /**
  * 自定义更新源（`update.json` 地址 + 下载镜像前缀）设置框。
  *
- * 清单留空恢复默认 GitHub Releases；镜像留空 = 直连失败时用内置镜像，填了先走自定义镜像。
+ * 清单留空恢复默认 GitHub Releases；镜像留空 = 先内置镜像、直连兜底，填了最先走自定义镜像。
  * 格式问题在输入框下面实时提示（不必等点保存才报错）；真正能不能连上，点「检查更新」才知道。
  */
 @Composable
@@ -368,12 +368,12 @@ private fun UpdateSourceDialog(
                         saveError = null
                     },
                     label = { Text("下载镜像前缀（可选）") },
-                    placeholder = { Text("留空 = 直连失败时自动换内置镜像") },
+                    placeholder = { Text("留空 = 默认先内置镜像，直连兜底") },
                     singleLine = true,
                     isError = liveMirrorError != null,
                     supportingText = {
                         Text(
-                            text = liveMirrorError ?: "留空：直连 GitHub 失败自动换内置镜像；填了先走它" +
+                            text = liveMirrorError ?: "留空：默认按内置镜像 → 直连兜底；填了最先走它" +
                                 "（如 https://ghfast.top/，或 https://镜像/?url={url}）",
                             color = if (liveMirrorError != null) {
                                 MaterialTheme.colorScheme.error

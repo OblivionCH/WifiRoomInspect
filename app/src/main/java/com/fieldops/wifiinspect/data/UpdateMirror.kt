@@ -3,9 +3,9 @@ package com.fieldops.wifiinspect.data
 /**
  * GitHub 下载镜像：把发布资产的直链换一个入口再请求一次。
  *
- * 现场网络连 GitHub 不稳定（直连会 302 到 `release-assets.githubusercontent.com`，
+ * 现场国内网络连 GitHub 不稳定（直连会 302 到 `release-assets.githubusercontent.com`，
  * 经常超时或下一半断），所以下载 / 读清单时按顺序多试几条线路：
- * **直连 → 内置镜像**；用户填了自己的镜像前缀就**先走自定义镜像**。
+ * **自定义镜像（填了才加）→ 内置镜像 → 直连（最后兜底）**。
  *
  * 安全上不靠镜像：「包对不对」始终由清单里的 `size` + `sha256` 说话。镜像传坏了 /
  * 给错文件会在校验那一步失败、删包并换下一条线路，不会装进手机。
@@ -38,8 +38,10 @@ object UpdateMirror {
     /**
      * 按尝试顺序列出线路（去重）：
      * - 不是 GitHub release 资产直链 → 只有原地址一条；
-     * - 填了合法自定义前缀 → 自定义镜像 → 直连 → 内置镜像；
-     * - 没填 → 直连 → 内置镜像。
+     * - 填了合法自定义前缀 → 自定义镜像 → 内置镜像 → 直连（最后兜底）；
+     * - 没填 → 内置镜像 → 直连（最后兜底）。
+     *
+     * 国内网络直连 GitHub 资产经常不稳，所以直连不再排第一，只留作镜像都不通时的最后一条。
      */
     fun routes(url: String, customPrefix: String = ""): List<Route> {
         val clean = url.trim()
@@ -58,8 +60,8 @@ object UpdateMirror {
 
         val custom = customPrefix.trim()
         if (custom.isNotEmpty() && validatePrefix(custom) == null) addMirror(custom)
-        if (seen.add(clean)) routes += direct
         for (prefix in DEFAULT_PREFIXES) addMirror(prefix)
+        if (seen.add(clean)) routes += direct
         return routes
     }
 
@@ -94,7 +96,7 @@ object UpdateMirror {
     }
 
     /**
-     * 校验用户填的镜像前缀。返回 null = 可以用；空串合法（= 只用直连 + 内置镜像）。
+     * 校验用户填的镜像前缀。返回 null = 可以用；空串合法（= 用内置镜像 + 直连兜底）。
      */
     fun validatePrefix(prefix: String?): String? {
         val clean = prefix?.trim().orEmpty()

@@ -54,8 +54,12 @@ android {
         //      未分组的班 → 一次写入；④ 按规律设 WiFi 弹窗重排（去掉弹窗内 LazyColumn /
         //      横向滚动，只留一个纵向滚动 Column + FlowRow），闪退加固；⑤ 学校预设选中楼栋后
         //      可一键预设 5 层楼（1楼~5楼），仍可手动增删楼层/房间号。
-        versionCode = 48
-        versionName = "1.22.0"
+        // 49 = 1.23.0：国内网络直连 GitHub 资产不稳 —— 升级下载 / 读清单的线路尝试顺序重排为
+        //      「用户填的自定义镜像（填了才加）→ 内置镜像（ghfast.top / gh-proxy.com /
+        //      gh-proxy.org）→ 直连（最后兜底）」；换线路提示按线路类型区分
+        //      （镜像失败换下一条写「当前线路不通…」，退到直连写「镜像线路都不通，改走直连」）。
+        versionCode = 49
+        versionName = "1.23.0"
     }
 
     buildTypes {

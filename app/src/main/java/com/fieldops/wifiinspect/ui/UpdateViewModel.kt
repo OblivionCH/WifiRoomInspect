@@ -73,7 +73,7 @@ data class UpdateUiState(
     val localVersionName: String = "",
     /** 自定义清单地址回显；空 = 默认 GitHub Releases。 */
     val customUrl: String = "",
-    /** 自定义下载镜像前缀回显；空 = 直连失败时用内置镜像。 */
+    /** 自定义下载镜像前缀回显；空 = 先走内置镜像、直连兜底。 */
     val customMirror: String = "",
     /** 已跳到系统「安装未知应用」页，等用户回来后再试安装。 */
     val awaitingPermission: Boolean = false
@@ -260,7 +260,7 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
                         cancelled = { !isActive },
                         mirrorPrefix = config.mirrorPrefix(),
                         onAttempt = { index, route ->
-                            // 换线路（直连失败 → 镜像）时把进度归零并提示；第 1 条（直连）不提示
+                            // 换线路时把进度归零并提示；第 1 条（通常是自定义 / 内置镜像）不提示
                             _state.update { st ->
                                 if (st.stage != UpdateStage.DOWNLOADING) {
                                     st
@@ -268,8 +268,10 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
                                     st.copy(
                                         message = if (index == 0) {
                                             null
+                                        } else if (route.mirror) {
+                                            "当前线路不通，正在通过${route.label}重试…"
                                         } else {
-                                            "直连不稳定，正在通过${route.label}下载…"
+                                            "镜像线路都不通，正在改走直连下载…"
                                         },
                                         progress = if (index == 0) {
                                             st.progress
@@ -401,7 +403,7 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
-     * 保存自定义清单地址（空串 = 恢复默认 GitHub 发布源）与下载镜像前缀（空串 = 直连失败用内置镜像）。
+     * 保存自定义清单地址（空串 = 恢复默认 GitHub 发布源）与下载镜像前缀（空串 = 先内置镜像、直连兜底）。
      * @return null = 保存成功；否则是固定中文校验错误，显示在输入框下面。
      */
     fun saveSource(inputUrl: String, inputMirror: String): String? {
