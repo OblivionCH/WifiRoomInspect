@@ -47,6 +47,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.fieldops.wifiinspect.data.SchoolEntry
+import com.fieldops.wifiinspect.data.SchoolPresets
 import com.fieldops.wifiinspect.data.SchoolRules
 import com.fieldops.wifiinspect.data.SchoolStore
 import com.fieldops.wifiinspect.data.SchoolSummary
@@ -73,12 +74,15 @@ fun SchoolListScreen(
     onOpen: (SchoolEntry) -> Unit,
     onAdd: (String, SchoolTemplate) -> Unit,
     onRename: (SchoolEntry, String) -> Unit,
-    onRemove: (SchoolEntry) -> Unit
+    onRemove: (SchoolEntry) -> Unit,
+    /** 保存某所学校的楼栋 / 楼层预设与 SSID 前缀预设（1.16.0）。 */
+    onSavePresets: (SchoolEntry, SchoolPresets) -> Unit
 ) {
     var manageMode by rememberSaveable { mutableStateOf(false) }
     var showAdd by rememberSaveable { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<SchoolEntry?>(null) }
     var removeTarget by remember { mutableStateOf<SchoolEntry?>(null) }
+    var presetTarget by remember { mutableStateOf<SchoolEntry?>(null) }
 
     val loaded = schools
     // 学校被删光时管理模式自动失效：否则「管理」还亮着、却没有可管理的卡片。
@@ -130,6 +134,7 @@ fun SchoolListScreen(
                                 if (effectiveManage) renameTarget = summary.entry
                                 else onOpen(summary.entry)
                             },
+                            onPresets = { presetTarget = summary.entry },
                             onRemove = { removeTarget = summary.entry }
                         )
                     }
@@ -174,6 +179,19 @@ fun SchoolListScreen(
                 renameTarget = null
                 onRename(school, name)
             }
+        )
+    }
+
+    presetTarget?.let { school ->
+        val presets = loaded?.firstOrNull { it.entry.id == school.id }?.presets ?: SchoolPresets()
+        SchoolPresetsDialog(
+            schoolName = school.name,
+            initial = presets,
+            onSave = { saved ->
+                presetTarget = null
+                onSavePresets(school, saved)
+            },
+            onDismiss = { presetTarget = null }
         )
     }
 
@@ -258,7 +276,11 @@ private fun SchoolListHeader(
         }
         Spacer(Modifier.height(4.dp))
         Text(
-            text = if (manageMode) "点学校卡片改名，点右上角 × 移除" else "选择学校，或添加一所新学校",
+            text = if (manageMode) {
+                "点卡片改名，点「预设」设楼栋 / 前缀，点 × 移除"
+            } else {
+                "选择学校，或添加一所新学校"
+            },
             color = scheme.onPrimary.copy(alpha = 0.8f),
             fontSize = 12.sp
         )
@@ -270,6 +292,7 @@ private fun SchoolCard(
     summary: SchoolSummary,
     manageMode: Boolean,
     onClick: () -> Unit,
+    onPresets: () -> Unit,
     onRemove: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -298,6 +321,17 @@ private fun SchoolCard(
             )
         }
         if (manageMode) {
+            // 预设：这所学校的楼栋 / 前缀，设置一次全校班共用
+            Text(
+                text = "预设",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = scheme.primary,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onPresets)
+                    .padding(horizontal = 8.dp, vertical = 8.dp)
+            )
             Box(
                 Modifier
                     .size(40.dp)

@@ -40,6 +40,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
@@ -84,6 +86,7 @@ import com.fieldops.wifiinspect.data.AutoFlowHint
 import com.fieldops.wifiinspect.data.RoomGroups
 import com.fieldops.wifiinspect.data.RoomInfo
 import com.fieldops.wifiinspect.data.RoomRecord
+import com.fieldops.wifiinspect.data.SchoolPresetRules
 import com.fieldops.wifiinspect.data.ShotRecord
 import com.fieldops.wifiinspect.data.SsidRules
 import com.fieldops.wifiinspect.data.TestApp
@@ -418,6 +421,8 @@ fun RoomDetailScreen(
             room = room,
             currentSsid = state.ssidOf(room).orEmpty(),
             currentGroup = state.groupOf(room).orEmpty(),
+            buildingPresets = state.buildingPresets,
+            prefixPresets = state.ssidPrefixes,
             onSave = { ssid, group ->
                 onSaveRoomMeta(ssid, group)
                 showSsidDialog = false
@@ -986,25 +991,45 @@ private fun NetworkCard(
 }
 
 /**
- * 手动设置本班 WiFi / 楼层分组（1.15.0）。
+ * 手动设置本班 WiFi / 楼层分组（1.15.0；1.16.0 加预设）。
  *
  * 两个输入框都可以留空：清空 SSID 后进班不会自动连、也不会自动测速（和「从没记过」一样）；
  * 清空分组只是把它移出楼层/路线分组视图。SSID 的校验（32 字节上限等）实时显示，
  * 不合法时保存按钮直接不可点 —— 不让用户点了才知道失败。
+ *
+ * 预设只是快捷方式（见 [SchoolPresets]）：
+ * - 分组输入框右侧「预设 ▾」下拉选学校预设的楼栋 / 楼层；输入框本身仍可直接手写；
+ * - SSID 下面的前缀胶囊点一下加到最前面（已有预设前缀会被替换）；不在预设里的前缀
+ *   和完整 SSID 照旧手打，不做任何限制。
  */
 @Composable
 private fun RoomSsidDialog(
     room: RoomInfo,
     currentSsid: String,
     currentGroup: String,
+    buildingPresets: List<String>,
+    prefixPresets: List<String>,
     onSave: (String, String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
     var ssid by remember { mutableStateOf(currentSsid) }
     var group by remember { mutableStateOf(currentGroup) }
+    var groupMenu by remember { mutableStateOf(false) }
     val ssidError = if (ssid.isBlank()) null else SsidRules.validate(ssid)
     val groupError = RoomGroups.validate(group)
+    val groupTrailing: (@Composable () -> Unit)? = if (buildingPresets.isNotEmpty()) {
+        {
+            TextButton(
+                onClick = { groupMenu = true },
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+            ) {
+                Text("预设 ▾", fontSize = 11.sp)
+            }
+        }
+    } else {
+        null
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1029,17 +1054,53 @@ private fun RoomSsidDialog(
                 ssidError?.let {
                     Text(it, color = scheme.error, style = MaterialTheme.typography.labelSmall)
                 }
+                if (prefixPresets.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    PrefixChips(
+                        prefixes = prefixPresets,
+                        current = ssid,
+                        onPick = { prefix ->
+                            ssid = SchoolPresetRules.applyPrefix(ssid, prefix, prefixPresets)
+                        }
+                    )
+                }
                 Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = group,
-                    onValueChange = { group = it },
-                    label = { Text("楼层 / 路线分组（可选）") },
-                    singleLine = true,
-                    isError = groupError != null,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Box(Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = group,
+                        onValueChange = { group = it },
+                        label = { Text("楼层 / 路线分组（可选）") },
+                        singleLine = true,
+                        isError = groupError != null,
+                        trailingIcon = groupTrailing,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    DropdownMenu(
+                        expanded = groupMenu,
+                        onDismissRequest = { groupMenu = false }
+                    ) {
+                        buildingPresets.forEach { preset ->
+                            DropdownMenuItem(
+                                text = { Text(preset, fontSize = 13.sp) },
+                                onClick = {
+                                    group = preset
+                                    groupMenu = false
+                                }
+                            )
+                        }
+                    }
+                }
                 groupError?.let {
                     Text(it, color = scheme.error, style = MaterialTheme.typography.labelSmall)
+                }
+                if (buildingPresets.isEmpty() && prefixPresets.isEmpty()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "可去学校列表「管理 → 预设」里设好楼栋和 SSID 前缀，填的时候直接选；不设也能手写",
+                        fontSize = 10.sp,
+                        lineHeight = 14.sp,
+                        color = scheme.onSurfaceVariant
+                    )
                 }
             }
         },

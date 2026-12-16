@@ -32,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -39,6 +40,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import com.fieldops.wifiinspect.data.RoomGroups
 import com.fieldops.wifiinspect.data.RoomInfo
+import com.fieldops.wifiinspect.data.SchoolPresetRules
 import com.fieldops.wifiinspect.data.SsidRules
 import com.fieldops.wifiinspect.data.SsidTable
 import com.fieldops.wifiinspect.data.SsidTemplate
@@ -58,6 +60,8 @@ internal fun SsidMapDialog(
     classes: List<RoomInfo>,
     ssidMap: Map<String, String>,
     groupMap: Map<String, String>,
+    /** 学校级 SSID 前缀预设（1.16.0），逐班编辑里点一下加到当前行最前面。 */
+    prefixes: List<String> = emptyList(),
     onApply: (RoomMetaPatch, String?) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -78,7 +82,7 @@ internal fun SsidMapDialog(
                 }
                 Spacer(Modifier.height(8.dp))
                 if (tab == 0) {
-                    EditTable(classes, ssidMap, groupMap, onApply, onDismiss)
+                    EditTable(classes, ssidMap, groupMap, prefixes, onApply, onDismiss)
                 } else {
                     PasteTable(classes, onApply, onDismiss)
                 }
@@ -96,6 +100,7 @@ private fun EditTable(
     classes: List<RoomInfo>,
     ssidMap: Map<String, String>,
     groupMap: Map<String, String>,
+    prefixes: List<String>,
     onApply: (RoomMetaPatch, String?) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -111,8 +116,31 @@ private fun EditTable(
         }
     }
     var notice by remember { mutableStateOf<String?>(null) }
+    // 前缀预设作用于「正在编辑的那一行」：记下最后获得焦点的 SSID 输入框属于哪个班
+    var focusRoomId by remember { mutableStateOf<String?>(null) }
 
     Column {
+        if (prefixes.isNotEmpty()) {
+            PrefixChips(
+                prefixes = prefixes,
+                current = focusRoomId?.let { ssidDraft[it].orEmpty() }.orEmpty(),
+                label = "SSID 前缀预设（先点某行 WiFi 输入框，再点前缀）",
+                onPick = { prefix ->
+                    val id = focusRoomId
+                    if (id == null) {
+                        notice = "先点一下要填的那一行 WiFi 输入框，再点前缀"
+                    } else {
+                        ssidDraft[id] = SchoolPresetRules.applyPrefix(
+                            ssidDraft[id].orEmpty(),
+                            prefix,
+                            prefixes
+                        )
+                        notice = null
+                    }
+                }
+            )
+            Spacer(Modifier.height(8.dp))
+        }
         Row(
             Modifier.fillMaxWidth().padding(bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -164,6 +192,7 @@ private fun EditTable(
                             ssidDraft[room.id] = it
                             notice = null
                         },
+                        onFocus = { focusRoomId = room.id },
                         modifier = Modifier.weight(1f)
                     )
                     Spacer(Modifier.width(6.dp))
@@ -323,6 +352,8 @@ internal fun SsidRuleDialog(
     classes: List<RoomInfo>,
     ssidMap: Map<String, String>,
     groupMap: Map<String, String>,
+    /** 学校级 SSID 前缀预设（1.16.0），点一下加到模板最前面。 */
+    prefixes: List<String> = emptyList(),
     onApply: (RoomMetaPatch, String?) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -387,6 +418,17 @@ internal fun SsidRuleDialog(
                         },
                         textStyle = MaterialTheme.typography.bodySmall
                     )
+                    if (prefixes.isNotEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        PrefixChips(
+                            prefixes = prefixes,
+                            current = template,
+                            label = "前缀预设（点一下加到模板最前面）",
+                            onPick = { prefix ->
+                                template = SchoolPresetRules.applyPrefix(template, prefix, prefixes)
+                            }
+                        )
+                    }
                     Spacer(Modifier.height(4.dp))
                     Text(
                         text = "{floor} 分组名 · {code} 班号 · {no} 两位班序号 · {n} 班序号 · " +
@@ -493,7 +535,8 @@ private fun TabChip(label: String, selected: Boolean, onClick: () -> Unit) {
 private fun InlineField(
     value: String,
     onValueChange: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onFocus: () -> Unit = {}
 ) {
     val scheme = MaterialTheme.colorScheme
     BasicTextField(
@@ -505,6 +548,7 @@ private fun InlineField(
             fontSize = 12.sp
         ),
         modifier = modifier
+            .onFocusChanged { if (it.isFocused) onFocus() }
             .clip(RoundedCornerShape(6.dp))
             .background(scheme.surfaceVariant.copy(alpha = 0.55f))
             .padding(horizontal = 6.dp, vertical = 8.dp)

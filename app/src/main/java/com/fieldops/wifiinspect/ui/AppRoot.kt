@@ -21,6 +21,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.fieldops.wifiinspect.data.RoomInfo
 import com.fieldops.wifiinspect.data.SchoolEntry
+import com.fieldops.wifiinspect.data.SchoolPresetStore
 import com.fieldops.wifiinspect.data.SchoolStore
 import com.fieldops.wifiinspect.data.SchoolSummary
 import kotlinx.coroutines.Dispatchers
@@ -108,6 +109,17 @@ fun AppRoot() {
                         showMessage("已移除「${school.name}」，数据挪到了 schools/_trash")
                     }.onFailure { showMessage(it.message ?: "移除失败") }
                 }
+            },
+            onSavePresets = { school, presets ->
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) {
+                        runCatching { SchoolPresetStore(schoolStore.dirOf(school.id)).save(presets) }
+                    }
+                    result.onSuccess {
+                        refreshSchools()
+                        showMessage("已保存「${school.name}」的楼栋 / 前缀预设")
+                    }.onFailure { showMessage(it.message ?: "保存预设失败") }
+                }
             }
         )
         return
@@ -149,6 +161,10 @@ private fun SchoolApp(
         factory = InspectionViewModel.factory(school)
     )
 
+    // 预设是在学校列表「管理」里改的；这个 ViewModel 按学校 key 缓存着，
+    // 回到这所学校时重新读一次预设，免得还拿着改之前的列表
+    LaunchedEffect(school.id) { vm.reloadPresets() }
+
     // 用 collectAsStateWithLifecycle 而不是 collectAsState：退到后台就停止收集。
     // 测速过程中按 home 键，liveSpeed 每 100ms 发一次值，不停收集会让被冻结的界面
     // 一直排队重组
@@ -170,7 +186,10 @@ private fun SchoolApp(
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) vm.checkDateRollover()
+            if (event == Lifecycle.Event.ON_RESUME) {
+                vm.checkDateRollover()
+                vm.reloadPresets()
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }

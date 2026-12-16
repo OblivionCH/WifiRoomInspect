@@ -19,11 +19,13 @@ data class SchoolEntry(
     val shortId: String get() = id.uppercase(Locale.US)
 }
 
-/** 学校列表页一行用的汇总：[entry] 之外带上"有几个年级、几个班"。 */
+/** 学校列表页一行用的汇总：[entry] 之外带上"有几个年级、几个班"，外加学校预设（1.16.0）。 */
 data class SchoolSummary(
     val entry: SchoolEntry,
     val grades: Int,
-    val classes: Int
+    val classes: Int,
+    /** 楼栋 / 楼层预设与 SSID 前缀预设；没设过为空。 */
+    val presets: SchoolPresets = SchoolPresets()
 )
 
 /**
@@ -99,7 +101,9 @@ class SchoolStore(private val context: Context) {
         SchoolSummary(
             entry = entry,
             grades = rooms.map { it.grade }.distinct().size,
-            classes = rooms.size
+            classes = rooms.size,
+            presets = runCatching { SchoolPresetStore(dirOf(entry.id)).load() }
+                .getOrDefault(SchoolPresets())
         )
     }
 

@@ -36,6 +36,8 @@ import com.fieldops.wifiinspect.data.ProbeStage
 import com.fieldops.wifiinspect.data.RoomGroups
 import com.fieldops.wifiinspect.data.RoomInfo
 import com.fieldops.wifiinspect.data.RoomMetaStore
+import com.fieldops.wifiinspect.data.SchoolPresetStore
+import com.fieldops.wifiinspect.data.SchoolPresets
 import com.fieldops.wifiinspect.data.RoomMarks
 import com.fieldops.wifiinspect.data.RoomRecord
 import com.fieldops.wifiinspect.data.RoomStatus
@@ -123,6 +125,13 @@ data class InspectionUiState(
      * 列表页按分组显示、按规律批量设 SSID 都读它；没设过的班不在表里。
      */
     val groupMap: Map<String, String> = emptyMap(),
+    /**
+     * 学校预设（1.16.0，存在 `school-meta.json`，学校列表「管理 → 预设」里改）：
+     * [buildingPresets] 是楼栋 / 楼层下拉的选项，[ssidPrefixes] 是戳一下就能填到 SSID / 模板最前的
+     * 前缀。两者都只是输入快捷方式，仍然允许手写不在预设里的值。
+     */
+    val buildingPresets: List<String> = emptyList(),
+    val ssidPrefixes: List<String> = emptyList(),
     val busy: Boolean = false,
     val message: String? = null,
     val loadError: String? = null,
@@ -255,6 +264,7 @@ class InspectionViewModel(
     private val migrator = PeriodMigrator(inspectionDir, store)
     private val classRepository = ClassRepository(schoolStore.classesFileOf(school.id))
     private val roomMeta = RoomMetaStore(inspectionDir)
+    private val presetStore = SchoolPresetStore(schoolStore.dirOf(school.id))
     private val termCalendar = TermCalendar(inspectionDir)
     private val wifiConnector = WifiConnector(application)
     private val connectivity: ConnectivityManager? =
@@ -367,12 +377,13 @@ class InspectionViewModel(
                     val wifi = WifiStateHelper.read(getApplication())
                     // 首次会顺手把老数据里散在各周 manifest 的 expectedSsid 搬过来
                     val meta = roomMeta.loadWithMigration(store)
+                    val presets = presetStore.load()
                     val daysWithData = store.daysWithManifest()
                     val termAnchor = termCalendar.load()
-                    Loaded(classes, gradeDefs, snapshot, wifi, meta, daysWithData, termAnchor)
+                    Loaded(classes, gradeDefs, snapshot, wifi, meta, presets, daysWithData, termAnchor)
                 }
             }
-            result.onSuccess { (classes, gradeDefs, snapshot, wifi, meta, daysWithData, termAnchor) ->
+            result.onSuccess { (classes, gradeDefs, snapshot, wifi, meta, presets, daysWithData, termAnchor) ->
                 val days = WeekUtil.daysOfWeek(week)
                 _state.update {
                     it.copy(
@@ -394,6 +405,8 @@ class InspectionViewModel(
                         wifi = mergeWifi(wifi),
                         ssidMap = meta.ssids,
                         groupMap = meta.groups,
+                        buildingPresets = presets.buildings,
+                        ssidPrefixes = presets.ssidPrefixes,
                         linkedSsid = wifiConnector.connectedSsid()
                     )
                 }
@@ -1025,6 +1038,27 @@ class InspectionViewModel(
             return
         }
         applyRoomMeta(patch, note = "已保存 ${room.fullName} 的 WiFi 设置")
+    }
+
+    /**
+     * 重新读学校预设（1.16.0）。
+     *
+     * 预设是在学校列表「管理 → 预设」里改的，而那个页面不在 [SchoolApp] 里；
+     * ViewModel 按学校缓存着，回到这所学校 / 从后台回来时调一次，免得继续拿旧预设。
+     * 读盘只是几 KB 的小文件，失败就当空预设（预设只是输入辅助，不能拦路）。
+     */
+    fun reloadPresets() {
+        viewModelScope.launch {
+            val presets = withContext(Dispatchers.IO) {
+                runCatching { presetStore.load() }.getOrDefault(SchoolPresets())
+            }
+            _state.update {
+                it.copy(
+                    buildingPresets = presets.buildings,
+                    ssidPrefixes = presets.ssidPrefixes
+                )
+            }
+        }
     }
 
     fun refreshWifi() {
@@ -1832,6 +1866,7 @@ private data class Loaded(
     val snapshot: PeriodSnapshot,
     val wifi: WifiState,
     val meta: RoomMetaStore.Meta,
+    val presets: SchoolPresets,
     val daysWithData: Set<String>,
     val termAnchor: TermAnchor?
 )

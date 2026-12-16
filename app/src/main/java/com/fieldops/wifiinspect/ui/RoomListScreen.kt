@@ -345,6 +345,7 @@ fun RoomListScreen(
             classes = state.classes,
             ssidMap = state.ssidMap,
             groupMap = state.groupMap,
+            prefixes = state.ssidPrefixes,
             onApply = onApplyMeta,
             onDismiss = { showSsidTable = false }
         )
@@ -355,6 +356,7 @@ fun RoomListScreen(
             classes = state.classes,
             ssidMap = state.ssidMap,
             groupMap = state.groupMap,
+            prefixes = state.ssidPrefixes,
             onApply = onApplyMeta,
             onDismiss = { showSsidRule = false }
         )
