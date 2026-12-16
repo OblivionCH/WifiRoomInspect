@@ -75,24 +75,27 @@ object GradeRules {
     private val WHITESPACE_RUN = Regex("\\s+")
 
     /**
-     * 年级能不能删。能删返回 null，不能删返回**给用户看的**原因（1.21.0）。
+     * 年级能不能删（1.22.0 起独立成一条**只判顺序**的规则，不再和「里面有没有班」混在一起）。
+     * 能删返回 null，不能删返回**给用户看的**原因。
      *
      * 年级表里的位置就是年级序号（第 1 个 = 本学年入学）：
-     * - 里面有班不能删（先把班移走或移除）；
      * - 只能删排在最后的那个 —— 删中间或前面的会让后面所有年级的序号整体前移，
-     *   比如删掉空的高二，原本高三的 2401 会被算成高二。
+     *   比如删掉空的高二，原本高三的 2401 会被算成高二；
+     * - 至少要留一个年级（删光了年级表就空了）。
      *
-     * 界面（年级管理的「删除」按钮）和 [ClassRepository.removeGrade] 共用这一条规则，
-     * 不再各自写一套判断。
+     * 里面**有班也能删**：那些班不会被删，删除时统一记为「未分组」（见
+     * [ClassRepository.removeGrade]），之后再批量移入别的年级；如果又新建同名年级，
+     * 它们会自动归回原分组。
+     *
+     * 界面（年级管理的「删除年级」独立页）和 [ClassRepository.removeGrade] 共用这一条规则。
      */
-    fun gradeRemovalError(name: String, defs: List<String>, count: Int): String? {
+    fun gradeRemovalError(name: String, defs: List<String>): String? {
         if (name !in defs) return "清单里没有「$name」这个年级"
-        // 先看位置：不是最后一个时，哪怕里面没班也不能删（会让后面年级序号整体错位）；
-        // 位置对了再看里面还有没有班
+        if (defs.size <= 1) return "至少要留一个年级，最后一个年级不能删"
         if (defs.lastOrNull() != name) {
-            return "只能删除排在最后的年级 —— 删中间或前面的会让后面年级的班号序号整体错位"
+            return "只能从最后一个年级开始删 —— 删中间或前面的会让后面年级的班号序号整体错位" +
+                "（要删「$name」，得先删掉排在它后面的年级）"
         }
-        if (count > 0) return "「$name」里还有 $count 个班，先把这些班移走或删掉再删年级"
         return null
     }
 

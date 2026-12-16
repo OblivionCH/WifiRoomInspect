@@ -654,21 +654,26 @@ class InspectionViewModel(
         }
     }
 
-    /** 删除一个（空的）人工年级。校验在 [ClassRepository.removeGrade] 里，错误信息直接给人看。 */
+    /**
+     * 删除最后一个年级（1.22.0）：里面的班不会被删，而是进入「未分组」。
+     * 顺序规则与错误信息在 [ClassRepository.removeGrade] / [GradeRules.gradeRemovalError] 里。
+     */
     fun removeGrade(name: String) {
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
+                    val moved = classRepository.load().count { it.grade == name }
                     val classes = classRepository.removeGrade(name)
-                    classes to classRepository.gradeDefs()
+                    Triple(classes, classRepository.gradeDefs(), moved)
                 }
             }
-            result.onSuccess { (classes, defs) ->
+            result.onSuccess { (classes, defs, moved) ->
+                val tail = if (moved > 0) "，$moved 个班进入「未分组」" else ""
                 _state.update {
                     it.copy(
                         classes = classes,
                         gradeDefs = defs,
-                        message = "已删除年级「$name」"
+                        message = "已删除年级「$name」$tail"
                     )
                 }
             }.onFailure { error ->

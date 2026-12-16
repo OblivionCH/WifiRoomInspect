@@ -52,7 +52,12 @@ class ClassRepository(private val file: File) {
         val seq: Int,
         val code: String,
         val id: String,
-        val grade: String? = null
+        val grade: String? = null,
+        /**
+         * 1.22.0：被删年级里的班先记「未分组」，同时记下原来那个年级名；
+         * 以后再新建同名年级时按它自动归回原分组（见 [addGrade]）。
+         */
+        val orphanOf: String? = null
     )
 
     private data class Sheet(
@@ -189,7 +194,7 @@ class ClassRepository(private val file: File) {
             }
             val code = newCode ?: entry.code
             if (code == entry.code && grade == entry.grade) return@forEachIndexed
-            sheet.entries[index] = entry.copy(code = code, grade = grade)
+            sheet.entries[index] = entry.copy(code = code, grade = grade, orphanOf = null)
             touched = true
         }
         if (touched) writeSheet(sheet)
@@ -225,7 +230,11 @@ class ClassRepository(private val file: File) {
 
         sheet.grades[index] = normalized
         sheet.entries.forEachIndexed { i, entry ->
-            if (entry.grade == oldName) sheet.entries[i] = entry.copy(grade = normalized)
+            val gradeFix = if (entry.grade == oldName) normalized else entry.grade
+            val orphanFix = if (entry.orphanOf == oldName) normalized else entry.orphanOf
+            if (gradeFix != entry.grade || orphanFix != entry.orphanOf) {
+                sheet.entries[i] = entry.copy(grade = gradeFix, orphanOf = orphanFix)
+            }
         }
         writeSheet(sheet)
         return load(today)
@@ -263,22 +272,43 @@ class ClassRepository(private val file: File) {
         }
 
         sheet.grades += normalized
+        // 1.22.0：以前删掉同名年级时被放进「未分组」的班自动归回 —— 编码班按编码推演回去
+        // （以后照样随学年自动滚），手写班名把人工资格改回这个年级；对不上的按原名钉住
+        sheet.entries.forEachIndexed { index, entry ->
+            if (entry.orphanOf == normalized) {
+                val parsed = GradeRules.parse(entry.code)
+                val slot = parsed?.let { GradeRules.resolve(it, today, sheet.grades) }
+                val hint = if (slot is GradeSlot.Named && slot.name == normalized) null else normalized
+                sheet.entries[index] = entry.copy(grade = hint, orphanOf = null)
+            }
+        }
         writeSheet(sheet)
         return load(today)
     }
 
     /**
-     * 删除**最后一个**年级。它必须没有班，而且得是表里最后一个：
-     * 删中间或前面的会让后面所有年级的序号整体前移（2025 级的班全变成低一年级）。
+     * 删除**最后一个**年级（1.22.0 起独立于「里面有没有班」）。
      *
-     * 删最后一个不会动到别人：这个年级自身要求为空，前面年级序号不变，
-     * 更老的班（已毕业）本来就排在学制之外。
+     * 只能删表里最后一个：删中间或前面的会让后面所有年级的序号整体前移（2025 级的班
+     * 全变成低一年级），所以顺序校验单独交给 [GradeRules.gradeRemovalError]。
+     *
+     * 里面**有班也能删**：这些班不会被删，统一记成「未分组」（[GradeRules.UNGROUPED_LABEL]，
+     * 同时记下原年级名 `orphanOf`）。之后可以批量移入别的年级；如果再新建同名年级，
+     * [addGrade] 会按 `orphanOf` 把它们自动归回原分组（编码班继续按编码推演）。
      */
     @Synchronized
     fun removeGrade(name: String, today: LocalDate = LocalDate.now()): List<RoomInfo> {
         val sheet = readSheet()
-        val count = load(today).count { it.grade == name }
-        GradeRules.gradeRemovalError(name, sheet.grades, count)?.let { throw IOException(it) }
+        GradeRules.gradeRemovalError(name, sheet.grades)?.let { throw IOException(it) }
+        val names = sheet.grades
+        sheet.entries.forEachIndexed { index, entry ->
+            if (effectiveGrade(entry, today, names) == name) {
+                sheet.entries[index] = entry.copy(
+                    grade = GradeRules.UNGROUPED_LABEL,
+                    orphanOf = name
+                )
+            }
+        }
         sheet.grades.removeAt(sheet.grades.lastIndex)
         writeSheet(sheet)
         return load(today)
@@ -397,7 +427,8 @@ class ClassRepository(private val file: File) {
                 seq = item.optInt("seq", i + 1),
                 code = code,
                 id = id,
-                grade = grade
+                grade = grade,
+                orphanOf = optText(item, "orphanOf")
             )
         }
         val maxSeq = entries.maxOfOrNull { it.seq } ?: 0
@@ -499,6 +530,7 @@ class ClassRepository(private val file: File) {
                     // 没有人工年级就不写这个字段（而不是写 JSON null）：读的一侧统一按「没有」
                     // 处理，1.21.0 起也避开 Android org.json 把 JSON null 读成 "null" 的坑
                     entry.grade?.let { put("grade", it) }
+                    entry.orphanOf?.let { put("orphanOf", it) }
                 }
             )
         }

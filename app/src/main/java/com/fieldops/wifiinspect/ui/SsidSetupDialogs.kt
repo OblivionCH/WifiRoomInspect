@@ -8,9 +8,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,12 +20,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
@@ -71,19 +76,25 @@ import java.io.InputStream
  *
  * 1.21.0：底部「导出备份」把**已保存**的 WiFi 对应值导出一份 CSV（含分组列），
  * 同一个弹窗的「从文件导入」选回来就能还原。
+ *
+ * 1.22.0：逐班编辑里每个班的分组右上方带 ×，点一下直接清掉该班的分组；顶部多了
+ * 「批量填入分组」入口（选楼栋 → 在班级网格里点 / 滑动多选未分组的班 → 一次写入）。
  */
 @Composable
 internal fun SsidMapDialog(
     classes: List<RoomInfo>,
     ssidMap: Map<String, String>,
     groupMap: Map<String, String>,
-    /** 学校级 SSID 前缀预设（1.16.0），逐班编辑里点一下加到当前行最前面。 */
-    prefixes: List<String> = emptyList(),
+    /** 学校级预设（1.22.0 起整份传进来：取前缀预设 + 批量填入时选楼栋 / 楼层）。 */
+    presets: SchoolPresets = SchoolPresets(),
     /** 导出备份文件名里用的学校名（1.21.0）。 */
     schoolName: String = "",
+    /** 打开独立的「批量填入楼层分组」页（1.22.0）；null = 不提供入口。 */
+    onOpenBatchFill: (() -> Unit)? = null,
     onApply: (RoomMetaPatch, String?) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val prefixes = presets.ssidPrefixes
     var tab by remember { mutableStateOf(0) }
     val context = LocalContext.current
     val savedCount = remember(classes, ssidMap) {
@@ -123,7 +134,15 @@ internal fun SsidMapDialog(
                 }
                 Spacer(Modifier.height(8.dp))
                 if (tab == 0) {
-                    EditTable(classes, ssidMap, groupMap, prefixes, onApply, onDismiss)
+                    EditTable(
+                        classes = classes,
+                        ssidMap = ssidMap,
+                        groupMap = groupMap,
+                        prefixes = prefixes,
+                        onOpenBatchFill = onOpenBatchFill,
+                        onApply = onApply,
+                        onDismiss = onDismiss
+                    )
                 } else {
                     PasteTable(classes, onApply, onDismiss)
                 }
@@ -156,16 +175,19 @@ private fun EditTable(
     ssidMap: Map<String, String>,
     groupMap: Map<String, String>,
     prefixes: List<String>,
+    onOpenBatchFill: (() -> Unit)?,
     onApply: (RoomMetaPatch, String?) -> Unit,
     onDismiss: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
-    val ssidDraft = remember(classes, ssidMap) {
+    // 草稿只在打开弹窗（或班级清单变化）时按当前值初始化一次：
+    // 1.22.0 起「分组 ×」会立刻调 onApply 清掉已保存的分组，不能因此把别的行还没保存的草稿冲掉
+    val ssidDraft = remember(classes) {
         mutableStateMapOf<String, String>().apply {
             classes.forEach { put(it.id, ssidMap[it.id].orEmpty()) }
         }
     }
-    val groupDraft = remember(classes, groupMap) {
+    val groupDraft = remember(classes) {
         mutableStateMapOf<String, String>().apply {
             classes.forEach { put(it.id, groupMap[it.id].orEmpty()) }
         }
@@ -175,6 +197,19 @@ private fun EditTable(
     var focusRoomId by remember { mutableStateOf<String?>(null) }
 
     Column {
+        if (onOpenBatchFill != null) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(
+                    onClick = onOpenBatchFill,
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                ) {
+                    Text("批量填入分组（选楼栋 → 滑选未分配的班）", fontSize = 12.sp)
+                }
+            }
+        }
         if (prefixes.isNotEmpty()) {
             PrefixChips(
                 prefixes = prefixes,
@@ -214,10 +249,10 @@ private fun EditTable(
             )
             Spacer(Modifier.width(6.dp))
             Text(
-                "楼层 / 分组",
+                "楼层 / 分组（× 清除）",
                 fontSize = 10.sp,
                 color = scheme.onSurfaceVariant,
-                modifier = Modifier.weight(0.62f)
+                modifier = Modifier.weight(0.95f)
             )
         }
         LazyColumn(
@@ -251,14 +286,50 @@ private fun EditTable(
                         modifier = Modifier.weight(1f)
                     )
                     Spacer(Modifier.width(6.dp))
-                    InlineField(
-                        value = groupDraft[room.id].orEmpty(),
-                        onValueChange = {
-                            groupDraft[room.id] = it
-                            notice = null
-                        },
-                        modifier = Modifier.weight(0.62f)
-                    )
+                    Row(
+                        Modifier.weight(0.95f),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        InlineField(
+                            value = groupDraft[room.id].orEmpty(),
+                            onValueChange = {
+                                groupDraft[room.id] = it
+                                notice = null
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        val hasGroup = !groupDraft[room.id].isNullOrBlank()
+                        if (hasGroup) {
+                            // 1.22.0：分组右上角的 × —— 点一下清掉这个班的分组设定；
+                            // 已经保存过的立刻落盘，只清草稿不用再点「保存修改」
+                            Box(
+                                Modifier
+                                    .size(24.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        val hadSaved = !groupMap[room.id].isNullOrBlank()
+                                        groupDraft[room.id] = ""
+                                        notice = null
+                                        if (hadSaved) {
+                                            onApply(
+                                                RoomMetaPatch(clearGroups = setOf(room.id)),
+                                                "已清除「${room.fullName}」的楼层 / 路线分组"
+                                            )
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "×",
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = scheme.error
+                                )
+                            }
+                        } else {
+                            Spacer(Modifier.size(24.dp))
+                        }
+                    }
                 }
             }
         }
@@ -449,11 +520,20 @@ private fun PasteTable(
 }
 
 /**
- * 「按规律批量设 WiFi」弹窗（1.15.0）。
+ * 「按规律批量设 WiFi」弹窗（1.15.0；1.22.0 重排布局）。
  *
  * 先选一个楼层 / 路线分组（分组在「WiFi 对应表」或详情页里设），再填一个命名规律模板，
  * 下面实时预览每个班生成什么（已有旧值的标出来、有错的直接写原因），确认后才写入。
+ *
+ * 1.22.0 闪退加固：弹窗文本槽外层是 AlertDialog 的 weight(fill=false) 槽位，里面再塞
+ * LazyColumn / horizontalScroll 这类可滚动组件（以及同一方向嵌套滚动）在部分机型上会
+ * 直接抛「Vertically scrollable component was measured with an infinity maximum height
+ * constraints」。现在整块只留**一个**纵向滚动 Column（限高 460dp），分组 / 前缀胶囊
+ * 改成 FlowRow 自动折行，预览列表用普通 Column 逐行画 —— 不再有 LazyColumn / 横向滚动。
+ * 另外分组是按 `groupMap` 过滤出来的，组里的每个班都一定设过分组；就算有班没设楼层，
+ * [SsidTemplate.plan] 也只会把那一行标红「这个班还没设楼层/分组」，不会崩。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SsidRuleDialog(
     classes: List<RoomInfo>,
@@ -494,7 +574,12 @@ internal fun SsidRuleDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false),
         title = { Text("按楼层规律设 WiFi") },
         text = {
-            Column {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
                 if (groups.isEmpty()) {
                     Text(
                         text = "还没有班级设过楼层 / 路线分组。先在「WiFi 对应表」的逐班编辑里" +
@@ -505,9 +590,10 @@ internal fun SsidRuleDialog(
                 } else {
                     Text("给哪个分组的班级设", fontSize = 11.sp, color = scheme.onSurfaceVariant)
                     Spacer(Modifier.height(4.dp))
-                    Row(
-                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    FlowRow(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         groups.forEach { group ->
                             val bound = FloorPicker.boundPrefix(presets, group)
@@ -569,13 +655,22 @@ internal fun SsidRuleDialog(
                         fontSize = 11.sp,
                         color = scheme.onSurfaceVariant
                     )
-                    Spacer(Modifier.height(4.dp))
-                    LazyColumn(
-                        Modifier.fillMaxWidth().heightIn(max = 150.dp),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        items(items = plan.rows, key = { it.room.id }) { row ->
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (rooms.isEmpty()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "这个分组现在还没有班级：到「WiFi 对应表 → 批量填入」或「逐班编辑」" +
+                                "把班级分到它下面，再回来按规律生成。",
+                            fontSize = 10.sp,
+                            lineHeight = 14.sp,
+                            color = scheme.onSurfaceVariant
+                        )
+                    } else {
+                        Spacer(Modifier.height(4.dp))
+                        plan.rows.forEach { row ->
+                            Row(
+                                Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 Text(
                                     text = row.room.fullName,
                                     fontSize = 11.sp,
@@ -589,7 +684,7 @@ internal fun SsidRuleDialog(
                                     val existed = ssidMap[row.room.id]
                                     val changed = existed != null && existed != row.ssid
                                     Text(
-                                        text = if (changed) "${row.ssid}（原 $existed）" else row.ssid,
+                                        text = if (changed) "${row.ssid}（原 $existed）" else row.ssid!!,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = if (existed == null) scheme.primary else scheme.onSurface,

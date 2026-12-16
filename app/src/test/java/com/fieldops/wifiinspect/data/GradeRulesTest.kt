@@ -176,21 +176,26 @@ class GradeRulesTest {
         assertNull(GradeRules.checkGradeName(" 高二 ", existing, self = "高二"))
     }
 
-    // ---------------------------------------------------------------- 年级删除规则（1.21.0）
+    // ---------------------------------------------------------------- 年级删除规则（1.22.0 独立成只判顺序）
 
     @Test
-    fun `每行都能点删除_不合规则要说清原因`() {
+    fun `删除年级只判顺序_最后一个能删_前面的要说明原因`() {
         val defs = listOf("高一", "高二", "高三")
         // 不在清单里
-        assertTrue(GradeRules.gradeRemovalError("高四", defs, 0)!!.contains("没有「高四」"))
-        // 有班
-        assertTrue(GradeRules.gradeRemovalError("高三", defs, 2)!!.contains("还有 2 个班"))
-        // 不是最后一个（哪怕没班）：删中间或前面的会让后面年级序号错位
-        assertTrue(GradeRules.gradeRemovalError("高一", defs, 0)!!.contains("排在最后"))
-        assertTrue(GradeRules.gradeRemovalError("高二", defs, 0)!!.contains("排在最后"))
-        assertTrue(GradeRules.gradeRemovalError("高一", defs, 1) != null)
-        // 最后一个且没班 → 能删
-        assertNull(GradeRules.gradeRemovalError("高三", defs, 0))
+        assertTrue(GradeRules.gradeRemovalError("高四", defs)!!.contains("没有「高四」"))
+        // 不是最后一个：删中间或前面的会让后面年级序号错位
+        assertTrue(GradeRules.gradeRemovalError("高一", defs)!!.contains("最后一个年级"))
+        assertTrue(GradeRules.gradeRemovalError("高二", defs)!!.contains("最后一个年级"))
+        // 最后一个 → 能删（里面有没有班是数据层负责搬去「未分组」的，这里不拦）
+        assertNull(GradeRules.gradeRemovalError("高三", defs))
+        assertEquals(null, GradeRules.gradeRemovalError("高二", listOf("高一", "高二")))
+    }
+
+    @Test
+    fun `至少要留一个年级_最后一个年级不能删`() {
+        val defs = listOf("高一")
+        assertTrue(GradeRules.gradeRemovalError("高一", defs)!!.contains("至少要留一个年级"))
+        assertTrue(GradeRules.gradeRemovalError("高三", emptyList())!!.contains("没有「高三」"))
     }
 
     private fun label(code: String, day: LocalDate): String =

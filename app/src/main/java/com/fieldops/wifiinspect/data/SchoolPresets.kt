@@ -63,6 +63,9 @@ object SchoolPresetRules {
     const val MAX_PREFIXES = 12
     const val MAX_FLOORS = 24
 
+    /** 一键预设的楼层数（1.22.0）：教学楼默认 5 层，`1楼`…`5楼`，之后仍可手加 / 删。 */
+    const val PRESET_FLOOR_COUNT = 5
+
     private val WHITESPACE_RUN = Regex("\\s+")
 
     /** 控制字符（含 DEL / C1）：名称、前缀里都不许有，否则复制粘贴后界面看着正常、比对却对不上。 */
@@ -161,6 +164,41 @@ object SchoolPresetRules {
         }
         return PresetsResult(
             presets.copy(floorsByBuilding = presets.floorsByBuilding + (canonical to (existing + value)))
+        )
+    }
+
+    /** 一键预设的楼层名：`1楼`、`2楼`…（共 [count] 个，上限 [MAX_FLOORS]）。 */
+    fun presetFloorNames(count: Int = PRESET_FLOOR_COUNT): List<String> =
+        (1..count.coerceIn(1, MAX_FLOORS)).map { "${it}楼" }
+
+    /**
+     * 给某栋楼**一键补上 `1楼`…`5楼`**（1.22.0）：已有的同名楼层跳过，一个都不缺时返回错误。
+     *
+     * 整批要么全加要么不加 —— 不会因为 3 楼已经手加过就只加半截；加完还能继续手加 `301` 这种房间号。
+     */
+    fun addPresetFloors(
+        presets: SchoolPresets,
+        building: String,
+        count: Int = PRESET_FLOOR_COUNT
+    ): PresetsResult {
+        val key = normalizeBuilding(building)
+        if (key.isEmpty()) return PresetsResult(presets, "先选楼栋")
+        val canonical = presets.buildings.firstOrNull {
+            normalizeBuilding(it).equals(key, ignoreCase = true)
+        } ?: return PresetsResult(presets, "清单里没有「$key」这个楼栋")
+        val existing = presets.floorsOf(canonical)
+        val names = presetFloorNames(count)
+        val toAdd = names.filter { name ->
+            existing.none { normalizeBuilding(it).equals(name, ignoreCase = true) }
+        }
+        if (toAdd.isEmpty()) {
+            return PresetsResult(presets, "「$canonical」已经有 ${names.first()}~${names.last()} 了")
+        }
+        if (existing.size + toAdd.size > MAX_FLOORS) {
+            return PresetsResult(presets, "每栋楼最多设 $MAX_FLOORS 个楼层 / 房间号")
+        }
+        return PresetsResult(
+            presets.copy(floorsByBuilding = presets.floorsByBuilding + (canonical to (existing + toAdd)))
         )
     }
 

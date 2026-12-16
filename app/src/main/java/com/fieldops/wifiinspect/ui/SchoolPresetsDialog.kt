@@ -2,7 +2,6 @@ package com.fieldops.wifiinspect.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -148,7 +147,8 @@ internal fun SchoolPresetsDialog(
                     PresetHeading(
                         title = "「$active」的楼层 / 房间号",
                         hint = "班级位置选择器选完「$active」后，这些会作为下一级的选项" +
-                            "（例如：3楼、301、实验室）；不设则楼栋名本身就是分组值。"
+                            "（例如：3楼、301、实验室）；不设则楼栋名本身就是分组值。" +
+                            "可点「一键预设 5 层楼」自动记下 1楼~5楼，也可以手动逐个加 / 删。"
                     )
                     val floors = draft.floorsOf(active)
                     if (floors.isEmpty()) {
@@ -170,10 +170,42 @@ internal fun SchoolPresetsDialog(
                             }
                         }
                     }
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        TextButton(
+                            onClick = {
+                                val result = SchoolPresetRules.addPresetFloors(
+                                    draft,
+                                    active,
+                                    SchoolPresetRules.PRESET_FLOOR_COUNT
+                                )
+                                if (result.error != null) {
+                                    floorError = result.error
+                                } else {
+                                    draft = result.presets
+                                    floorError = null
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text("一键预设 5 层楼（1楼~5楼）", fontSize = 11.sp, color = scheme.primary)
+                        }
+                        if (floors.isNotEmpty()) {
+                            Text(
+                                text = "已记录 ${floors.size} 个",
+                                fontSize = 10.sp,
+                                color = scheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(2.dp))
                     AddRow(
                         input = floorInput,
-                        placeholder = "例如：3楼 / 301",
+                        placeholder = "手动增加，例如：3楼 / 301",
                         error = floorError,
                         onInput = {
                             floorInput = it
@@ -373,6 +405,7 @@ private fun AddRow(
  * 手动设置 SSID、逐班编辑（作用于正在编辑的那一行）、按规律设 WiFi 模板三处共用。
  * 没有预设时调用方不画它 —— 不给用户看一排空胶囊。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PrefixChips(
     prefixes: List<String>,
@@ -385,9 +418,10 @@ internal fun PrefixChips(
     Column {
         Text(label, fontSize = 10.sp, color = scheme.onSurfaceVariant)
         Spacer(Modifier.height(4.dp))
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        // 1.22.0：横向滚动 Row 改成 FlowRow 自动折行 —— 弹窗里不出现横向滚动容器
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             prefixes.forEach { prefix ->
                 val selected = active != null && active.equals(prefix.trim(), ignoreCase = true)

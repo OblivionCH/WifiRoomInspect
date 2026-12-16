@@ -327,36 +327,111 @@ class ClassRepositoryTest {
     }
 
     @Test
-    fun `只能删最后一个空年级_中间和前面的不能删`() {
+    fun `只能删最后一个年级_中间和前面的不能删`() {
         writeCodedSenior()
         val repo = ClassRepository(file)
         val today = LocalDate.of(2026, 12, 14)
         assertTrue(
-            runCatching { repo.removeGrade("高一", today) }.exceptionOrNull()?.message.orEmpty().contains("排在最后")
+            runCatching { repo.removeGrade("高一", today) }.exceptionOrNull()?.message.orEmpty().contains("最后一个年级")
         )
         assertTrue(
-            runCatching { repo.removeGrade("高二", today) }.exceptionOrNull()?.message.orEmpty().contains("排在最后")
+            runCatching { repo.removeGrade("高二", today) }.exceptionOrNull()?.message.orEmpty().contains("最后一个年级")
         )
-        // 最后一个、里面没班 → 能删；前面的班不受影响
+        // 最后一个 → 能删；前面的班不受影响
         repo.removeGrade("高三", today)
         assertEquals(listOf("高一", "高二"), repo.gradeDefs())
         assertEquals("高一", repo.load(today).single().grade)
     }
 
     @Test
-    fun `最后年级还有班就不能删_删完班才能删`() {
-        writeCodedSenior()
+    fun `最后一个年级删掉后里面班进入未分组_重建同名年级自动归回_编码班继续滚`() {
+        file.writeText(
+            """
+            { "version": 2, "template": "senior", "nextSeq": 5,
+              "grades": ["高一", "高二", "高三"],
+              "classes": [
+                { "seq": 1, "code": "2601", "id": "C-01" },
+                { "seq": 2, "code": "2501", "id": "C-02" },
+                { "seq": 3, "code": "2401", "id": "C-03" },
+                { "seq": 4, "code": "实验班", "id": "C-04", "grade": "高三" }
+              ] }
+            """.trimIndent(),
+            Charsets.UTF_8
+        )
         val repo = ClassRepository(file)
         val today = LocalDate.of(2026, 12, 14)
-        repo.addGrade("实验部", today)
-        val added = repo.addClass("实验部", "1", today)
+        assertEquals(
+            listOf("高一", "高二", "高三", "高三"),
+            repo.load(today).map { it.grade }
+        )
 
-        val blocked = runCatching { repo.removeGrade("实验部", today) }.exceptionOrNull()
-        assertTrue(blocked?.message.orEmpty().contains("还有 1 个班"))
+        // 最后一个年级里有班也能删：班不会被删，而是进入「未分组」
+        repo.removeGrade("高三", today)
+        assertEquals(listOf("高一", "高二"), repo.gradeDefs())
+        val afterRemove = repo.load(today)
+        assertEquals(4, afterRemove.size)
+        assertEquals(
+            listOf("高一", "高二", GradeRules.UNGROUPED_LABEL, GradeRules.UNGROUPED_LABEL),
+            afterRemove.map { it.grade }
+        )
+        // 重新从磁盘读：标记（原年级）也落盘了
+        assertEquals(
+            listOf("高一", "高二", GradeRules.UNGROUPED_LABEL, GradeRules.UNGROUPED_LABEL),
+            ClassRepository(file).load(today).map { it.grade }
+        )
 
-        repo.removeClass(added.room.id, today)
-        repo.removeGrade("实验部", today)
-        assertTrue("实验部" !in repo.gradeDefs())
+        // 新建同名年级 → 原来被放进「未分组」的班自动回到「高三」
+        repo.addGrade("高三", today)
+        assertEquals(listOf("高一", "高二", "高三"), repo.gradeDefs())
+        assertEquals(
+            listOf("高一", "高二", "高三", "高三"),
+            repo.load(today).map { it.grade }
+        )
+
+        // 编码班 2401 恢复成按编码推演（明年自动滚到「已毕业」），手写班名钉在「高三」
+        val nextYear = LocalDate.of(2027, 9, 1)
+        assertEquals(GradeRules.GRADUATED_LABEL, repo.load(nextYear).single { it.id == "C-03" }.grade)
+        assertEquals("高三", repo.load(nextYear).single { it.id == "C-04" }.grade)
+    }
+
+    @Test
+    fun `删年级后新建的是别的名字的年级_未分组的班不会乱归`() {
+        file.writeText(
+            """
+            { "version": 2, "template": "senior", "nextSeq": 3,
+              "grades": ["高一", "高二", "高三"],
+              "classes": [
+                { "seq": 1, "code": "2601", "id": "C-01" },
+                { "seq": 2, "code": "2401", "id": "C-02" }
+              ] }
+            """.trimIndent(),
+            Charsets.UTF_8
+        )
+        val repo = ClassRepository(file)
+        val today = LocalDate.of(2026, 12, 14)
+        repo.removeGrade("高三", today)
+        assertEquals(GradeRules.UNGROUPED_LABEL, repo.load(today).single { it.id == "C-02" }.grade)
+
+        repo.addGrade("职高部", today)
+        // 新建的不是同名年级：2401 留在「未分组」，等以后建「高三」再自动归回
+        assertEquals(GradeRules.UNGROUPED_LABEL, repo.load(today).single { it.id == "C-02" }.grade)
+        assertEquals("高一", repo.load(today).single { it.id == "C-01" }.grade)
+    }
+
+    @Test
+    fun `只剩一个年级时删不掉`() {
+        file.writeText(
+            """
+            { "version": 2, "template": "junior", "nextSeq": 2,
+              "grades": ["高一"],
+              "classes": [ { "seq": 1, "code": "2601", "id": "C-01" } ] }
+            """.trimIndent(),
+            Charsets.UTF_8
+        )
+        val repo = ClassRepository(file)
+        val error = runCatching { repo.removeGrade("高一", LocalDate.of(2026, 12, 14)) }.exceptionOrNull()
+        assertTrue(error?.message.orEmpty().contains("至少要留一个年级"))
+        assertEquals(listOf("高一"), repo.gradeDefs())
     }
 
     @Test

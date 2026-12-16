@@ -106,4 +106,21 @@ class SsidTemplateTest {
         assertNotNull(p.rows[1].error)
         assertTrue(p.hasWork)
     }
+
+    @Test
+    fun `分组里暂时没有班_空列表预览不崩也不能写入`() {
+        // 1.22.0：预设里还没班的空分组在「按规律设 WiFi」里会被选中 —— 预览 0 个班不能崩
+        val p = SsidTemplate.plan("HYZ-{floor}-{no}", emptyList()) { groups[it.id] }
+        assertNull(p.templateError)
+        assertTrue(p.rows.isEmpty())
+        assertFalse(p.hasWork)
+    }
+
+    @Test
+    fun `整组都没设楼层_逐行报原因不崩溃`() {
+        val p = SsidTemplate.plan("HYZ-{floor}-{no}", listOf(r1, r2)) { null }
+        assertEquals(2, p.rows.size)
+        assertTrue(p.rows.all { it.ssid == null && it.error!!.contains("还没设楼层") })
+        assertFalse(p.hasWork)
+    }
 }

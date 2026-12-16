@@ -1,6 +1,7 @@
 package com.fieldops.wifiinspect.data
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -365,5 +366,45 @@ class SchoolPresetsTest {
         assertEquals("CUSTOM-2501", FloorPicker.applyBoundPrefix("CUSTOM-2501", "HYZ-", listOf("HYZ-", "HYX-")))
         assertEquals("2501", FloorPicker.applyBoundPrefix("2501", "HYZ-", listOf("HYZ-", "HYX-")))
         assertNull(SchoolPresets().prefixOf("1号楼"))
+    }
+
+    // ---------------------------------------------------------------- 1.22.0 一键预设 5 层楼
+
+    @Test
+    fun `一键预设5层楼_补齐1楼到5楼_已有项跳过_还能继续手加`() {
+        val presets = SchoolPresetRules.addFloor(
+            SchoolPresets(buildings = listOf("1号楼")),
+            "1号楼",
+            "3楼"
+        ).presets
+        val result = SchoolPresetRules.addPresetFloors(presets, "1号楼")
+        assertNull(result.error)
+        assertEquals(listOf("3楼", "1楼", "2楼", "4楼", "5楼"), result.presets.floorsOf("1号楼"))
+        // 再点一次：1楼~5楼 全都有了 → 报错且不改动
+        val again = SchoolPresetRules.addPresetFloors(result.presets, "1号楼")
+        assertNotNull(again.error)
+        assertTrue(again.error!!.contains("已经有"))
+        assertEquals(result.presets, again.presets)
+        // 预设后仍可手动加房间号
+        val manual = SchoolPresetRules.addFloor(result.presets, "1号楼", "301")
+        assertNull(manual.error)
+        assertTrue("301" in manual.presets.floorsOf("1号楼"))
+        // 不在这栋楼 / 不存在的楼栋
+        assertTrue(SchoolPresetRules.addPresetFloors(presets, "").error!!.contains("先选楼栋"))
+        assertTrue(SchoolPresetRules.addPresetFloors(presets, "2号楼").error!!.contains("没有「2号楼」"))
+    }
+
+    @Test
+    fun `一键预设5层楼_超过每栋24个上限时报错不部分写入`() {
+        val many = (21..24).map { "${it}楼" } + (1..17).map { "房间$it" }
+        val presets = SchoolPresets(
+            buildings = listOf("1号楼"),
+            floorsByBuilding = mapOf("1号楼" to many)
+        )
+        assertEquals(21, many.size)
+        val result = SchoolPresetRules.addPresetFloors(presets, "1号楼")
+        assertTrue(result.error!!.contains("最多设 24 个"))
+        assertEquals(presets, result.presets)
+        assertEquals(listOf("1楼", "2楼", "3楼", "4楼", "5楼"), SchoolPresetRules.presetFloorNames())
     }
 }
