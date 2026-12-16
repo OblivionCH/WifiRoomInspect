@@ -242,5 +242,47 @@ class ClassMigrationTest {
         assertEquals("已经在这个年级", plan.rows.single().note)
     }
 
+    // ---------------------------------------------------------------- 1.21.0 混合写法 / 坏年级
+
+    @Test
+    fun `同一年级已有编码班时手写1班不再转成撞车的编码`() {
+        // 混合清单：2601 已经在高一，另一个手写「1班」不能再转成 2601
+        val plan = ClassMigration.plan(
+            listOf(room("高一", "2601", "C-01"), room("高一", "1班", "G1-01")),
+            today,
+            senior
+        )
+        assertEquals("已经是班号", plan.rows.first { it.id == "C-01" }.note)
+        assertNull(plan.changes["G1-01"])
+        assertTrue(plan.rows.first { it.id == "G1-01" }.note!!.contains("与「2601」重复"))
+    }
+
+    @Test
+    fun `同一年级里编码班先占位_与清单顺序无关`() {
+        // 手写班排在编码班前面：编码班照样先占住 2601
+        val plan = ClassMigration.plan(
+            listOf(room("高一", "1班", "G1-01"), room("高一", "2601", "C-01")),
+            today,
+            senior
+        )
+        assertNull(plan.changes["G1-01"])
+        assertEquals("已经是班号", plan.rows.first { it.id == "C-01" }.note)
+    }
+
+    @Test
+    fun `坏数据年级是字符串 null 的班不参与转回手写`() {
+        // 1.20.x 在 Android 上把 JSON null 读成「null」时存回的脏年级：
+        // 不能把「null」当成真年级钉下去
+        val plan = ClassMigration.planBack(
+            listOf(room("null", "2601", "C-01"), room("null", "1班", "G1-01")),
+            today,
+            senior
+        )
+        val coded = plan.rows.first { it.id == "C-01" }
+        assertNull(coded.to)
+        assertEquals("这个班现在没有可挂的年级", coded.note)
+        assertFalse(plan.hasWork)
+    }
+
     private fun room(grade: String, label: String, id: String) = RoomInfo(grade, label, id)
 }

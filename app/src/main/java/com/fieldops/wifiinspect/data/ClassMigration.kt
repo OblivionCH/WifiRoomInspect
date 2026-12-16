@@ -77,8 +77,16 @@ object ClassMigration {
     fun plan(rooms: List<RoomInfo>, today: LocalDate, gradeNames: List<String>): Plan {
         val academicYear = GradeRules.academicYearOf(today)
         // 同一个年级下新班号不能撞：高一「1班」和「01班」都会算成 2601，
-        // 后一个只能留着让人自己处理
+        // 后一个只能留着让人自己处理。
+        // 1.21.0：**已经是编码的班先占住位置**。以前只记本次转成功的，混合数据里
+        // 高一已有 2601、又有一个手写「1班」时，「1班」会被转成 2601 —— 同一级里
+        // 出现两个 2601（转回手写时就看得出重复了）。现在先占位，手写那个标「重复」。
         val taken = HashMap<String, String>() // "年级|班号" → 先占住的那个班的名字
+        rooms.forEach { room ->
+            val label = room.label.trim()
+            val parsed = GradeRules.parse(label) ?: return@forEach
+            taken.putIfAbsent("${room.grade}|${parsed.text}", label)
+        }
         val rows = ArrayList<Row>(rooms.size)
 
         rooms.forEach { room ->
@@ -147,10 +155,13 @@ object ClassMigration {
                 return@forEach
             }
             val grade = room.grade.trim()
+            // "null" 是老版本在 Android 上读 JSON null 得到的字面量（见 ClassRepository.optText）；
+            // 存值层已修正，这里再挡一道，免得把「null」当成一个真年级钉下去
             val blocked = when {
                 grade == GradeRules.GRADUATED_LABEL ||
                     grade == GradeRules.NOT_STARTED_LABEL ||
                     grade.isEmpty() ||
+                    grade == "null" ||
                     grade == GradeRules.UNGROUPED_LABEL -> "这个班现在没有可挂的年级"
                 else -> null
             }

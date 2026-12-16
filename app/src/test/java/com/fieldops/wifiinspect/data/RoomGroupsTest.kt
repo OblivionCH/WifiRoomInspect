@@ -69,6 +69,59 @@ class RoomGroupsTest {
         assertEquals(emptyList<String>(), RoomGroups.names(rooms) { null })
     }
 
+    // ---------------------------------------------------------------- 预设值（1.21.0）
+
+    @Test
+    fun `预设楼栋按有没有楼层子项展开成分组值`() {
+        val presets = SchoolPresets(
+            buildings = listOf("1号楼", "2号楼", "东楼梯"),
+            floorsByBuilding = mapOf(
+                "1号楼" to listOf("101", "201"),
+                "2号楼" to listOf("301")
+            )
+        )
+        assertEquals(
+            listOf("1号楼 101", "1号楼 201", "2号楼 301", "东楼梯"),
+            RoomGroups.presetNames(presets)
+        )
+        // 空白 / 重复的预设值规整掉
+        assertEquals(
+            listOf("3楼"),
+            RoomGroups.presetNames(SchoolPresets(buildings = listOf(" 3楼 ", "3楼", " ")))
+        )
+        assertEquals(emptyList<String>(), RoomGroups.presetNames(SchoolPresets()))
+    }
+
+    @Test
+    fun `分组视图用上预设值_还没班的预设也成节`() {
+        val presets = SchoolPresets(
+            buildings = listOf("1号楼", "2号楼", "东楼梯"),
+            floorsByBuilding = mapOf("1号楼" to listOf("101", "201"))
+        )
+        val groups = mapOf("G1-01" to "1号楼 101", "G3-01" to "手写路线")
+        val sections = RoomGroups.sections(rooms, presets) { groups[it.id] }
+        assertEquals(
+            listOf("1号楼 101", "1号楼 201", "2号楼", "东楼梯", "手写路线", "未分组"),
+            sections.map { it.name }
+        )
+        assertEquals(listOf("G1-01"), sections.first().rooms.map { it.id })
+        assertEquals(emptyList<String>(), sections.first { it.name == "1号楼 201" }.rooms)
+        assertEquals(listOf("G3-01"), sections.first { it.name == "手写路线" }.rooms.map { it.id })
+    }
+
+    @Test
+    fun `设分组时列出的可选分组包含预设值`() {
+        val presets = SchoolPresets(
+            buildings = listOf("1号楼", "东楼梯"),
+            floorsByBuilding = mapOf("1号楼" to listOf("101"))
+        )
+        val groups = mapOf("G1-01" to "10楼")
+        assertEquals(
+            listOf("1号楼 101", "10楼", "东楼梯"),
+            RoomGroups.names(rooms, presets) { groups[it.id] }
+        )
+    }
+
     @Test
     fun `没数字的分组名排在数字分组之后`() {
         val groups = mapOf("G1-01" to "东楼", "G1-02" to "3楼", "G2-01" to "2楼")

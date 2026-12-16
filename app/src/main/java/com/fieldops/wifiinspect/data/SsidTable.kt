@@ -15,6 +15,8 @@ package com.fieldops.wifiinspect.data
  *
  * - 分隔符认空格 / Tab / 逗号 / 分号 / 等号 / 冒号（中英文都认），多余列忽略
  * - 三列是 `班号 SSID 楼层/分组`，第三列可省；不写就不动原来的分组
+ * - **Tab 分隔的行按列取**（1.21.0）：Excel 复制 / 文件导入 / 备份还原来的都是 Tab 分列，
+ *   格子里的空格是值本身 —— 分组写成「1号楼 301」不会被空格拆成两列
  * - 班号列认：班级 id、班号编码（`2601`）、班号（`1` / `1班`）、`年级+班号`（`高一1` / `高一2601`）
  * - 空行、`#` / `//` 开头的行跳过（Excel 表头那行会落进「没匹配上」，不会被悄悄吞掉）
  *
@@ -57,7 +59,13 @@ object SsidTable {
             val line = rawLine.trim()
             if (line.isEmpty() || line.startsWith("#") || line.startsWith("//")) return@forEachIndexed
 
-            val parts = line.split(SPLIT).map { it.trim() }.filter { it.isNotEmpty() }
+            val parts = if ('\t' in line) {
+                // Tab 分列：按列号取，格子里的空格保留（「1号楼 301」是一个分组值）
+                val cells = line.split('\t').map { it.trim() }
+                cells.subList(0, cells.indexOfLast { it.isNotEmpty() } + 1)
+            } else {
+                line.split(SPLIT).map { it.trim() }.filter { it.isNotEmpty() }
+            }
             if (parts.size < 2) {
                 invalid += Problem(lineNo, line, "至少要有「班号 SSID」两列")
                 return@forEachIndexed

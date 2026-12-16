@@ -89,6 +89,7 @@ class SchoolPresetStore(private val schoolDir: File) {
         if (array == null) return emptyList()
         val out = ArrayList<String>(array.length())
         for (i in 0 until array.length()) {
+            if (array.isNull(i)) continue
             val value = array.optString(i).trim()
             if (value.isNotEmpty()) out += value
         }
@@ -101,6 +102,7 @@ class SchoolPresetStore(private val schoolDir: File) {
         val keys = obj.keys()
         while (keys.hasNext()) {
             val key = keys.next()
+            if (obj.isNull(key)) continue
             val list = readArray(obj.optJSONArray(key))
             if (key.isNotBlank() && list.isNotEmpty()) out[key] = list
         }
@@ -113,6 +115,7 @@ class SchoolPresetStore(private val schoolDir: File) {
         val keys = obj.keys()
         while (keys.hasNext()) {
             val key = keys.next()
+            if (obj.isNull(key)) continue
             val value = obj.optString(key).trim()
             if (key.isNotBlank() && value.isNotEmpty()) out[key] = value
         }

@@ -3,6 +3,7 @@ package com.fieldops.wifiinspect.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,11 +37,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -65,8 +68,8 @@ import com.fieldops.wifiinspect.ui.theme.AppStyle
  *
  * 增删改走「管理」模式，和班级列表页同一套交互：长按在 Compose 里
  * `onLongPress` 是手指还按着就回调的，紧接着弹出的确认框很容易被抬起的手指误点
- * （这是班级列表当初误删的真正原因）。点「管理」进入、点「完成」退出，
- * 两步都是无破坏的，中间点错也没有后果。
+ * （这是班级列表当初误删的真正原因）。点「管理」或长按学校卡进入、点「完成」
+ * 或点列表空白处退出，两步都是无破坏的，中间点错也没有后果。
  */
 @Composable
 fun SchoolListScreen(
@@ -127,7 +130,14 @@ fun SchoolListScreen(
                 }
 
                 else -> LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
+                    // 1.21.0：管理状态下点空白处退出（卡片、按钮会先消费自己的点击，
+                    // 所以只有卡片之间 / 末尾的真正空白会走到这里）
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(effectiveManage) {
+                            if (!effectiveManage) return@pointerInput
+                            detectTapGestures { manageMode = false }
+                        },
                     contentPadding = PaddingValues(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -140,6 +150,10 @@ fun SchoolListScreen(
                                 // 管理时会连点好几张卡片，误进学校比误开改名框代价大
                                 if (effectiveManage) renameTarget = summary.entry
                                 else onOpen(summary.entry)
+                            },
+                            onLongPress = {
+                                // 1.21.0：非管理态长按学校卡 = 进入管理（无破坏，可随时退）
+                                if (!effectiveManage) manageMode = true
                             },
                             onPresets = { presetTarget = summary.entry },
                             onRemove = { removeTarget = summary.entry }
@@ -287,9 +301,9 @@ private fun SchoolListHeader(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text = if (manageMode) {
-                    "点卡片改名，点「预设」设楼栋 / 前缀，点 × 移除"
+                    "点卡片改名，点「预设」设楼栋 / 前缀，点 × 移除；点空白处退出"
                 } else {
-                    "选择学校，或添加一所新学校"
+                    "选择学校，或长按学校卡进入管理"
                 },
                 color = scheme.onPrimary.copy(alpha = 0.8f),
                 fontSize = 12.sp,
@@ -311,17 +325,27 @@ private fun SchoolCard(
     summary: SchoolSummary,
     manageMode: Boolean,
     onClick: () -> Unit,
+    onLongPress: () -> Unit = {},
     onPresets: () -> Unit,
     onRemove: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
+    // 1.21.0：长按学校卡进入管理。回调用 rememberUpdatedState 取最新，
+    // pointerInput 只按 manageMode 重启 —— 不然每次重组都会把正在按着的手指手势打断。
+    val latestOnClick by rememberUpdatedState(onClick)
+    val latestOnLongPress by rememberUpdatedState(onLongPress)
     Row(
         Modifier
             .fillMaxWidth()
             .clip(AppStyle.CardShape)
             .background(scheme.surface)
             .border(AppStyle.cardBorder(), AppStyle.CardShape)
-            .clickable(onClick = onClick)
+            .pointerInput(manageMode) {
+                detectTapGestures(
+                    onTap = { latestOnClick() },
+                    onLongPress = { latestOnLongPress() }
+                )
+            }
             .padding(start = 12.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

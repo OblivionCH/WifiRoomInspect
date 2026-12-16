@@ -176,6 +176,23 @@ class GradeRulesTest {
         assertNull(GradeRules.checkGradeName(" 高二 ", existing, self = "高二"))
     }
 
+    // ---------------------------------------------------------------- 年级删除规则（1.21.0）
+
+    @Test
+    fun `每行都能点删除_不合规则要说清原因`() {
+        val defs = listOf("高一", "高二", "高三")
+        // 不在清单里
+        assertTrue(GradeRules.gradeRemovalError("高四", defs, 0)!!.contains("没有「高四」"))
+        // 有班
+        assertTrue(GradeRules.gradeRemovalError("高三", defs, 2)!!.contains("还有 2 个班"))
+        // 不是最后一个（哪怕没班）：删中间或前面的会让后面年级序号错位
+        assertTrue(GradeRules.gradeRemovalError("高一", defs, 0)!!.contains("排在最后"))
+        assertTrue(GradeRules.gradeRemovalError("高二", defs, 0)!!.contains("排在最后"))
+        assertTrue(GradeRules.gradeRemovalError("高一", defs, 1) != null)
+        // 最后一个且没班 → 能删
+        assertNull(GradeRules.gradeRemovalError("高三", defs, 0))
+    }
+
     private fun label(code: String, day: LocalDate): String =
         GradeRules.gradeLabelOf(code, null, day, senior)
 }

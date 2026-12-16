@@ -134,6 +134,8 @@ class RoomMetaStore(private val inspectionDir: File) {
         val keys = obj.keys()
         while (keys.hasNext()) {
             val key = keys.next()
+            // JSON null 在 Android 的 org.json 里会被 optString 读成字面量 "null"（1.21.0 统一挡掉）
+            if (obj.isNull(key)) continue
             val value = obj.optString(key).trim()
             if (value.isNotEmpty()) map[key] = value
         }

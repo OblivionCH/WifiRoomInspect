@@ -75,6 +75,28 @@ object GradeRules {
     private val WHITESPACE_RUN = Regex("\\s+")
 
     /**
+     * 年级能不能删。能删返回 null，不能删返回**给用户看的**原因（1.21.0）。
+     *
+     * 年级表里的位置就是年级序号（第 1 个 = 本学年入学）：
+     * - 里面有班不能删（先把班移走或移除）；
+     * - 只能删排在最后的那个 —— 删中间或前面的会让后面所有年级的序号整体前移，
+     *   比如删掉空的高二，原本高三的 2401 会被算成高二。
+     *
+     * 界面（年级管理的「删除」按钮）和 [ClassRepository.removeGrade] 共用这一条规则，
+     * 不再各自写一套判断。
+     */
+    fun gradeRemovalError(name: String, defs: List<String>, count: Int): String? {
+        if (name !in defs) return "清单里没有「$name」这个年级"
+        // 先看位置：不是最后一个时，哪怕里面没班也不能删（会让后面年级序号整体错位）；
+        // 位置对了再看里面还有没有班
+        if (defs.lastOrNull() != name) {
+            return "只能删除排在最后的年级 —— 删中间或前面的会让后面年级的班号序号整体错位"
+        }
+        if (count > 0) return "「$name」里还有 $count 个班，先把这些班移走或删掉再删年级"
+        return null
+    }
+
+    /**
      * 年级名规范化：全角空格当空格、连续空白压成一个、去首尾。
      *
      * 和校名同一套理由：年级名判重是字符串相等，粘进来多一个空格，

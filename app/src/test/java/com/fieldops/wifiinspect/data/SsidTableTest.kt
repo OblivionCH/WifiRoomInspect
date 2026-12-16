@@ -115,6 +115,18 @@ class SsidTableTest {
     }
 
     @Test
+    fun `Tab 分列时分组和 SSID 里的空格保留_多余列忽略`() {
+        val one = listOf(RoomInfo("高一", "2601", "G1-01"))
+        val plan = SsidTable.plan("2601\tHYZ-01\t1号楼 301\t备注列", one)
+        assertEquals("HYZ-01", plan.entries.single().ssid)
+        assertEquals("1号楼 301", plan.entries.single().group)
+        // Tab 里 SSID 带空格也不再被拆成两列
+        val spaced = SsidTable.plan("2601\tHYZ 01\t3F", one)
+        assertEquals("HYZ 01", spaced.entries.single().ssid)
+        assertEquals("3F", spaced.entries.single().group)
+    }
+
+    @Test
     fun `空文本没有任何可用行`() {
         val plan = SsidTable.plan("   \n", classes)
         assertFalse(plan.hasWork)

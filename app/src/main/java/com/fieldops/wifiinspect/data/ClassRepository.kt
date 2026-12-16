@@ -277,12 +277,8 @@ class ClassRepository(private val file: File) {
     @Synchronized
     fun removeGrade(name: String, today: LocalDate = LocalDate.now()): List<RoomInfo> {
         val sheet = readSheet()
-        if (name !in sheet.grades) throw IOException("清单里没有「$name」这个年级")
-        if (sheet.grades.last() != name) {
-            throw IOException("只能删除排在最后、而且里面没有班的年级 —— 删中间或前面的会让后面的年级整体错位")
-        }
         val count = load(today).count { it.grade == name }
-        if (count > 0) throw IOException("「$name」里还有 $count 个班，先把这些班删掉再删年级")
+        GradeRules.gradeRemovalError(name, sheet.grades, count)?.let { throw IOException(it) }
         sheet.grades.removeAt(sheet.grades.lastIndex)
         writeSheet(sheet)
         return load(today)
@@ -382,25 +378,65 @@ class ClassRepository(private val file: File) {
 
     /** v2：扁平清单。 */
     private fun flatSheet(root: JSONObject, array: JSONArray): Sheet {
-        val template = SchoolTemplate.of(root.optString("template"))
+        val template = SchoolTemplate.of(optText(root, "template").orEmpty())
         val grades = root.optJSONArray("grades")?.let { parseGrades(it) }
             ?.takeIf { it.isNotEmpty() }
             ?: defaultGrades(template)
         val entries = ArrayList<Entry>(array.length())
         for (i in 0 until array.length()) {
             val item = array.optJSONObject(i) ?: continue
-            val id = item.optString("id").trim()
-            if (id.isEmpty()) continue
+            val id = optText(item, "id") ?: continue
+            val code = optText(item, "code") ?: id
+            val grade = optText(item, "grade") ?: if (GradeRules.parse(code) == null) {
+                // 手写班名丢了人工年级（老版本读坏的那批）：按建校 id 前缀救回来，救不回来归未分组
+                inferGradeFromId(id, template, grades)
+            } else {
+                null
+            }
             entries += Entry(
                 seq = item.optInt("seq", i + 1),
-                code = item.optString("code").trim().ifEmpty { id },
+                code = code,
                 id = id,
-                grade = item.optString("grade").trim().ifEmpty { null }
+                grade = grade
             )
         }
         val maxSeq = entries.maxOfOrNull { it.seq } ?: 0
         val nextSeq = root.optInt("nextSeq", maxSeq + 1).coerceAtLeast(maxSeq + 1)
         return Sheet(template, nextSeq, entries, grades)
+    }
+
+    /**
+     * 读一个可缺省的字符串字段（1.21.0）。
+     *
+     * 不能直接用 `JSONObject.optString`：**Android 自带的 org.json 在字段值是 JSON `null`
+     * 的时候返回字面量字符串 `"null"`**（JVM 的 org.json 才返回 ""）。编码班在清单里的
+     * `grade` 写的就是 JSON null，真机上读回来成了年级名 `"null"`，全部编码班挤进同一个
+     * 「null」组 —— 1.20.0 一「转回手写班名」，2601 / 2501 / 2401 全被当成同一级里的
+     * 1 班报「重复」，年级管理里高一二三又全是 0 个班。这里先 `has` + `isNull` 判空；
+     * 顺手把已经被旧版本写成字符串 `"null"` 的老文件也当成没有。
+     */
+    private fun optText(obj: JSONObject, key: String): String? {
+        if (!obj.has(key) || obj.isNull(key)) return null
+        val value = obj.optString(key).trim()
+        if (value.isEmpty() || value == "null") return null
+        return value
+    }
+
+    /**
+     * 从班级 id 的前缀（建校 / v1 铺的 `G1-01`、`J2-03`、`P1-06`）反推年级，**只用于
+     * 修复手写班名却丢了人工年级的记录**（1.21.0）。顺序对回 `sheet.grades` 的同位置。
+     *
+     * 认不出来（比如后来加的 `C-49`）就返回 null，照旧归「未分组」，不瞎猜。
+     * 有正常人工年级或班号是可推演的编码时，根本不会走到这里。
+     */
+    private fun inferGradeFromId(id: String, template: SchoolTemplate, grades: List<String>): String? {
+        val head = id.substringBefore("-").trim()
+        if (head.isEmpty()) return null
+        val index = SchoolRules.gradesOf(template).indexOfFirst {
+            it.prefix.isNotEmpty() && head.equals(it.prefix, ignoreCase = true)
+        }
+        if (index < 0 || index >= grades.size) return null
+        return grades[index]
     }
 
     /**
@@ -432,17 +468,16 @@ class ClassRepository(private val file: File) {
         val gradeNames = ArrayList<String>()
         for (i in 0 until array.length()) {
             val block = array.optJSONObject(i) ?: continue
-            val name = block.optString("name").trim().ifEmpty { GradeRules.UNGROUPED_LABEL }
+            val name = optText(block, "name") ?: GradeRules.UNGROUPED_LABEL
             gradeNames += name
             val classArray = block.optJSONArray("classes")
             if (classArray == null) continue
             for (j in 0 until classArray.length()) {
                 val item = classArray.optJSONObject(j) ?: continue
-                val id = item.optString("id").trim()
-                if (id.isEmpty()) continue
+                val id = optText(item, "id") ?: continue
                 entries += Entry(
                     seq = item.optInt("seq", j + 1),
-                    code = item.optString("label").trim().ifEmpty { id },
+                    code = optText(item, "label") ?: id,
                     id = id,
                     grade = name
                 )
@@ -461,7 +496,9 @@ class ClassRepository(private val file: File) {
                     put("seq", entry.seq)
                     put("code", entry.code)
                     put("id", entry.id)
-                    put("grade", entry.grade ?: JSONObject.NULL)
+                    // 没有人工年级就不写这个字段（而不是写 JSON null）：读的一侧统一按「没有」
+                    // 处理，1.21.0 起也避开 Android org.json 把 JSON null 读成 "null" 的坑
+                    entry.grade?.let { put("grade", it) }
                 }
             )
         }
@@ -513,7 +550,6 @@ class ClassRepository(private val file: File) {
                             put("seq", seq)
                             put("code", GradeRules.format(enrollYear, no))
                             put("id", String.format(Locale.US, "%s-%02d", plan.prefix, no))
-                            put("grade", JSONObject.NULL)
                         }
                     )
                     seq += 1

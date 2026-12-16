@@ -1,10 +1,17 @@
 package com.fieldops.wifiinspect.ui
 
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -33,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -43,9 +51,13 @@ import com.fieldops.wifiinspect.data.RoomGroups
 import com.fieldops.wifiinspect.data.RoomInfo
 import com.fieldops.wifiinspect.data.SchoolPresetRules
 import com.fieldops.wifiinspect.data.SchoolPresets
+import com.fieldops.wifiinspect.data.SsidBackup
+import com.fieldops.wifiinspect.data.SsidImport
 import com.fieldops.wifiinspect.data.SsidRules
 import com.fieldops.wifiinspect.data.SsidTable
 import com.fieldops.wifiinspect.data.SsidTemplate
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 
 /**
  * 「WiFi 对应表」弹窗（1.15.0）：班级级 SSID / 楼层分组的批量维护入口。
@@ -56,6 +68,9 @@ import com.fieldops.wifiinspect.data.SsidTemplate
  * - **粘贴导入**：把表从 Excel 复制出来（班号 SSID [楼层分组]）直接粘贴，先预览匹配结果再应用
  *
  * 两个页签都是「改草稿 → 保存/应用」才落盘；点关闭/取消什么都不写。
+ *
+ * 1.21.0：底部「导出备份」把**已保存**的 WiFi 对应值导出一份 CSV（含分组列），
+ * 同一个弹窗的「从文件导入」选回来就能还原。
  */
 @Composable
 internal fun SsidMapDialog(
@@ -64,10 +79,34 @@ internal fun SsidMapDialog(
     groupMap: Map<String, String>,
     /** 学校级 SSID 前缀预设（1.16.0），逐班编辑里点一下加到当前行最前面。 */
     prefixes: List<String> = emptyList(),
+    /** 导出备份文件名里用的学校名（1.21.0）。 */
+    schoolName: String = "",
     onApply: (RoomMetaPatch, String?) -> Unit,
     onDismiss: () -> Unit
 ) {
     var tab by remember { mutableStateOf(0) }
+    val context = LocalContext.current
+    val savedCount = remember(classes, ssidMap) {
+        classes.count { !ssidMap[it.id].isNullOrBlank() }
+    }
+    // 1.21.0：导出已保存的 WiFi 对应值（CSV，UTF-8 带 BOM，Excel / WPS 打开不乱码）。
+    // 导的是已落盘的 ssidMap / groupMap，不是逐班编辑里还没点「保存修改」的草稿。
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val ok = runCatching {
+            context.contentResolver.openOutputStream(uri)?.use { out ->
+                out.write(SsidBackup.toBytes(classes, ssidMap, groupMap))
+            } ?: error("写不了这个位置")
+        }.isSuccess
+        val message = if (ok) {
+            "已导出 $savedCount 个班的 WiFi 对应值"
+        } else {
+            "导出失败：写不了这个位置，换个文件夹再试"
+        }
+        Toast.makeText(context, message, if (ok) Toast.LENGTH_SHORT else Toast.LENGTH_LONG).show()
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -90,7 +129,21 @@ internal fun SsidMapDialog(
                 }
             }
         },
-        confirmButton = {},
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    if (savedCount == 0) {
+                        Toast.makeText(
+                            context,
+                            "还没有保存过任何班的 WiFi，没有可导出的",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    } else {
+                        exportLauncher.launch(SsidBackup.suggestedFileName(schoolName))
+                    }
+                }
+            ) { Text("导出备份") }
+        },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("关闭") }
         }
@@ -240,8 +293,38 @@ private fun PasteTable(
     onDismiss: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
+    val context = LocalContext.current
     var text by remember { mutableStateOf("") }
+    var fileNotice by remember { mutableStateOf<String?>(null) }
     val plan = remember(text, classes) { SsidTable.plan(text, classes) }
+
+    // 1.21.0：从文件导入 —— Excel(.xlsx) / CSV / TSV / 文本都先转成「每行一条、制表符分隔」，
+    // 再交给 SsidTable 匹配（和粘贴走同一套规则）。各家文件管理器对 csv / xlsx 的 MIME
+    // 报得不一致，所以选择器不过滤类型，由 SsidImport 按内容 + 扩展名识别并给明确提示。
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val loaded = runCatching {
+            val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
+                readBytesLimited(input, SsidImport.MAX_BYTES)
+            } ?: return@runCatching SsidImport.Loaded(error = "打不开这个文件")
+            SsidImport.fromBytes(bytes, displayNameOf(context, uri))
+        }.getOrElse { SsidImport.Loaded(error = "读不出这个文件：${it.message ?: "格式不认识"}") }
+        val error = loaded.error
+        if (error != null) {
+            fileNotice = error
+        } else {
+            val body = loaded.text.orEmpty()
+            text = body
+            val matched = SsidTable.plan(body, classes)
+            fileNotice = if (matched.entries.isEmpty()) {
+                "文件读到了，但没匹配上任何班级 —— 确认每行是「班号  SSID  [楼层/分组]」"
+            } else {
+                "已读入 ${matched.entries.size} 个班的对应关系，核对下面的预览再点「应用」"
+            }
+        }
+    }
 
     Column {
         Text(
@@ -250,6 +333,28 @@ private fun PasteTable(
             style = MaterialTheme.typography.labelSmall,
             color = scheme.onSurfaceVariant
         )
+        Spacer(Modifier.height(4.dp))
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TextButton(
+                onClick = { importLauncher.launch(arrayOf("*/*")) },
+                contentPadding = PaddingValues(horizontal = 6.dp)
+            ) { Text("从文件导入（Excel / CSV / TSV）", fontSize = 12.sp) }
+            Text(
+                text = "也可以直接粘贴到下面",
+                fontSize = 10.sp,
+                color = scheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+                maxLines = 2
+            )
+        }
+        fileNotice?.let { msg ->
+            Spacer(Modifier.height(2.dp))
+            Text(msg, style = MaterialTheme.typography.labelSmall, color = scheme.primary)
+        }
         Spacer(Modifier.height(6.dp))
         OutlinedTextField(
             value = text,
@@ -361,8 +466,10 @@ internal fun SsidRuleDialog(
 ) {
     val scheme = MaterialTheme.colorScheme
     val prefixes = presets.ssidPrefixes
-    val groups = remember(classes, groupMap) {
-        RoomGroups.names(classes) { groupMap[it.id] }
+    // 1.21.0：分组列表用上学校预设的楼栋 / 路线 —— 预设里设过、但还没有班归入的
+    // 分组也列出来（选中显示 0 个班），不再只列已经在用的分组。
+    val groups = remember(classes, groupMap, presets) {
+        RoomGroups.names(classes, presets) { groupMap[it.id] }
     }
     var selected by remember(groups) { mutableStateOf(groups.firstOrNull().orEmpty()) }
     var template by remember(groups, presets) {
@@ -613,4 +720,28 @@ private fun diffMeta(
         }
     }
     return RoomMetaPatch(setSsids, clearSsids, setGroups, clearGroups) to null
+}
+
+/** 系统文件选择器的 Uri 取显示文件名；拿不到返回 null（只用来辅助判断 .xlsx）。 */
+private fun displayNameOf(context: Context, uri: Uri): String? =
+    runCatching {
+        context.contentResolver
+            .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+    }.getOrNull()
+
+/** 最多读 [limit] 字节；超过时返回 limit + 1 字节，让 SsidImport 按「文件太大」报错而不整读大文件。 */
+private fun readBytesLimited(input: InputStream, limit: Int): ByteArray {
+    val out = ByteArrayOutputStream()
+    val chunk = ByteArray(16 * 1024)
+    while (true) {
+        val n = input.read(chunk)
+        if (n < 0) break
+        if (out.size() + n > limit) {
+            out.write(chunk, 0, (limit - out.size()).coerceAtLeast(0))
+            return out.toByteArray() + 0x00.toByte()
+        }
+        out.write(chunk, 0, n)
+    }
+    return out.toByteArray()
 }

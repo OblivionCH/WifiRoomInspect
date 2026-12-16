@@ -35,15 +35,54 @@ object RoomGroups {
     data class Section(val name: String, val rooms: List<RoomInfo>)
 
     /**
+     * 学校预设里定义的全部楼层 / 路线分组值（1.21.0）—— 给「按楼层 / 路线」分组视图和
+     * 「按规律设 WiFi」的分组选择补上**尚未有班**的预设值，不再只列已经有人在用的。
+     *
+     * 取值口径和 [FloorPicker] 一致：
+     * - 楼栋没配楼层 / 房间号子项 → 楼栋本身就是分组值（老学校那种「3楼」「东楼梯」）；
+     * - 楼栋配了子项 → 每个「楼栋 + 楼层」组合（`1号楼 301`）。
+     * 手写过的其它分组值仍从班级的 `groupOf` 里来，两边取并集。
+     */
+    fun presetNames(presets: SchoolPresets): List<String> {
+        val out = LinkedHashSet<String>()
+        presets.buildings.forEach { raw ->
+            val building = SchoolPresetRules.normalizeBuilding(raw)
+            if (building.isEmpty()) return@forEach
+            val floors = presets.floorsOf(building)
+            if (floors.isEmpty()) {
+                out += building
+            } else {
+                floors.forEach { floor ->
+                    FloorPicker.compose(building, floor)?.let { out += it }
+                }
+            }
+        }
+        return out.toList()
+    }
+
+    /**
      * 按分组把班级分节。没有分组的班归到最后的 [UNGROUPED]，不会丢。
+     *
+     * [presets]（1.21.0）：学校预设里定义、但还没有班归入的楼栋 / 路线也要成节（空节），
+     * 这样「按楼层 / 路线」的分组视图用得上学校预设的值，而不是只显示已经有人在用的分组。
+     * 空节按同样的自然序插在中间，「未分组」永远最后。
      *
      * 每个班在哪个分组由 [groupOf] 决定（界面传 `state::groupOf`）。
      */
-    fun sections(classes: List<RoomInfo>, groupOf: (RoomInfo) -> String?): List<Section> {
+    fun sections(
+        classes: List<RoomInfo>,
+        presets: SchoolPresets = SchoolPresets(),
+        groupOf: (RoomInfo) -> String?
+    ): List<Section> {
         val buckets = LinkedHashMap<String, MutableList<RoomInfo>>()
         classes.forEach { room ->
             val name = normalize(groupOf(room)) ?: UNGROUPED
             buckets.getOrPut(name) { ArrayList() } += room
+        }
+        // 预设值先建空桶，后面的排序和「未分组」兜底会一起排
+        presetNames(presets).forEach { name ->
+            val key = normalize(name) ?: return@forEach
+            if (key != UNGROUPED) buckets.getOrPut(key) { ArrayList() }
         }
         val result = ArrayList<Section>(buckets.size)
         buckets.keys.filter { it != UNGROUPED }
@@ -53,9 +92,19 @@ object RoomGroups {
         return result
     }
 
-    /** 已经用到的分组名（不含未分组），按显示顺序排好 —— 给「按规律设 WiFi」挑分组用。 */
-    fun names(classes: List<RoomInfo>, groupOf: (RoomInfo) -> String?): List<String> =
-        classes.mapNotNull { normalize(groupOf(it)) }.distinct()
+    /**
+     * 可挑的分组名（不含未分组），按显示顺序排好 —— 给「按规律设 WiFi」挑分组用。
+     *
+     * [presets]（1.21.0）：预设里定义的分组值即使还没有班也列出来（选中会显示 0 个班），
+     * 让用户看得见学校设过的楼栋 / 楼层；[BatchGroupDialog] 不传，仍只列已有分组。
+     */
+    fun names(
+        classes: List<RoomInfo>,
+        presets: SchoolPresets = SchoolPresets(),
+        groupOf: (RoomInfo) -> String?
+    ): List<String> =
+        (classes.mapNotNull { normalize(groupOf(it)) } + presetNames(presets))
+            .distinct()
             .sortedWith(ORDER)
 
     /**

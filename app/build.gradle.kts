@@ -40,8 +40,15 @@ android {
         //      / 楼层分组；③ 学校预设楼栋下可设楼层 / 房间号并绑定 SSID 前缀，选楼栋→选楼层
         //      的层级选择器（详情手动设置 / 批量移入分组共用），预设改横排胶囊；
         //      ④ 网络测试卡显示「位置 / 楼栋 楼层」。
-        versionCode = 46
-        versionName = "1.20.0"
+        // 47 = 1.21.0：① 底层存储修正 —— 清单不再写 JSON null 的 grade（Android org.json 的
+        //      optString 会把 JSON null 读成字面量 "null"，1.20.x 上编码班全挤进「null」组：
+        //      按规律设 WiFi / 转回手写班名重复都出在这）；读取统一判 null + 认旧 "null"、
+        //      手写班缺人工年级按建校 id 前缀救回；② 按楼层/路线分组与按规律设 WiFi 的分组
+        //      用上学校预设楼栋/路线（还没班的预设也列出来）；③ 年级管理每行可点删除并说明
+        //      规则；④ 管理态滑动多选；⑤ 学校列表长按学校卡进入管理、点空白退出；
+        //      ⑥ WiFi 对应表从文件导入 Excel(.xlsx)/CSV/TSV + 导出 CSV 备份。
+        versionCode = 47
+        versionName = "1.21.0"
     }
 
     buildTypes {

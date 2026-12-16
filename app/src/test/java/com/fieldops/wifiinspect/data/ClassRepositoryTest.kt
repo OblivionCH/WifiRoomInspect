@@ -447,6 +447,100 @@ class ClassRepositoryTest {
         assertEquals("2602", repo.addClass("高一", "2602", today).room.label)
     }
 
+    // ---------------------------------------------------------------- 1.21.0 存储层修正
+
+    @Test
+    fun `清单里没有 grade 字段的编码班按编码推演年级`() {
+        // 1.21.0 起写盘不再写 JSON null；没有 grade 字段就是「没有人工年级」
+        file.writeText(
+            """
+            { "version": 2, "template": "senior", "nextSeq": 4,
+              "classes": [
+                { "seq": 1, "code": "2601", "id": "C-01" },
+                { "seq": 2, "code": "2501", "id": "C-02" },
+                { "seq": 3, "code": "2401", "id": "C-03" }
+              ] }
+            """.trimIndent(),
+            Charsets.UTF_8
+        )
+        val rooms = ClassRepository(file).load(LocalDate.of(2026, 12, 14))
+        assertEquals(listOf("高一", "高二", "高三"), rooms.map { it.grade })
+    }
+
+    @Test
+    fun `旧文件里 grade 被写成字符串 null 也当成没有人工年级`() {
+        // Android 的 org.json 对 JSON null 调 optString 得到字面量「null」；
+        // 读的一侧一律把字符串 "null" 也当没有
+        file.writeText(
+            """
+            { "version": 2, "template": "senior", "nextSeq": 4,
+              "classes": [
+                { "seq": 1, "code": "2601", "id": "C-01", "grade": "null" },
+                { "seq": 2, "code": "2501", "id": "C-02", "grade": "null" },
+                { "seq": 3, "code": "1班", "id": "G1-01", "grade": "null" }
+              ] }
+            """.trimIndent(),
+            Charsets.UTF_8
+        )
+        val rooms = ClassRepository(file).load(LocalDate.of(2026, 12, 14))
+        assertTrue(rooms.none { it.grade == "null" })
+        // 手写「1班」按 id 前缀 G1 救回高一；2601 高一、2501 高二
+        assertEquals(listOf("1班", "2601", "2501"), rooms.map { it.label })
+        assertEquals(listOf("高一", "高一", "高二"), rooms.map { it.grade })
+    }
+
+    @Test
+    fun `手写班名丢了人工年级按 id 前缀救回年级_认不出归未分组`() {
+        file.writeText(
+            """
+            { "version": 2, "template": "senior", "nextSeq": 4,
+              "classes": [
+                { "seq": 1, "code": "1班", "id": "G2-01" },
+                { "seq": 2, "code": "实验班", "id": "C-09" }
+              ] }
+            """.trimIndent(),
+            Charsets.UTF_8
+        )
+        val rooms = ClassRepository(file).load(LocalDate.of(2026, 12, 14))
+        assertEquals(listOf("高二", GradeRules.UNGROUPED_LABEL), rooms.map { it.grade })
+    }
+
+    @Test
+    fun `写回清单不再写 JSON null 的 grade 字段`() {
+        writeCodedSenior()
+        val repo = ClassRepository(file)
+        val today = LocalDate.of(2026, 12, 14)
+        repo.addClass("高一", "2602", today)
+        val text = file.readText(Charsets.UTF_8)
+        assertTrue(text.contains("\"code\": \"2602\""))
+        assertTrue("编码班不该再写出 grade 字段：" + text, !text.contains("\"grade\""))
+        // 换实例读回来还是按编码推演出的年级
+        assertEquals(listOf("高一", "高一"), ClassRepository(file).load(today).map { it.grade })
+    }
+
+    @Test
+    fun `转回手写班名之后三个年级的1班互不重复`() {
+        file.writeText(
+            """
+            { "version": 2, "template": "senior", "nextSeq": 4,
+              "classes": [
+                { "seq": 1, "code": "2601", "id": "C-01", "grade": null },
+                { "seq": 2, "code": "2501", "id": "C-02", "grade": null },
+                { "seq": 3, "code": "2401", "id": "C-03", "grade": null }
+              ] }
+            """.trimIndent(),
+            Charsets.UTF_8
+        )
+        val repo = ClassRepository(file)
+        val today = LocalDate.of(2026, 12, 14)
+        val plan = ClassMigration.planBack(repo.load(today), today, repo.gradeNames())
+        assertEquals(mapOf("C-01" to "1班", "C-02" to "1班", "C-03" to "1班"), plan.changes)
+        val rooms = repo.applyCodes(plan.changes, plan.grades, today)
+        // 三个 1班 各自留在原来的年级，不会挤进同一个「null」组报重复
+        assertEquals(listOf("高一", "高二", "高三"), rooms.map { it.grade })
+        assertEquals(listOf("1班", "1班", "1班"), rooms.map { it.label })
+    }
+
     private fun writeCodedSenior() {
         file.writeText(
             """

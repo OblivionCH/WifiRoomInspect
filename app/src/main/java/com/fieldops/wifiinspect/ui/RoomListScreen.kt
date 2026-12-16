@@ -17,6 +17,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -58,20 +60,26 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
@@ -289,7 +297,10 @@ fun RoomListScreen(
                             selectedIds + room.id
                         }
                     },
-                    groupView = groupView && !manageMode && state.groupMap.isNotEmpty(),
+                    // 1.21.0：学校预设里设了楼栋 / 路线，即使还没有班归过分组也提供
+                    // 「按楼层 / 路线」切换 —— 分组视图会列出还没班的预设值（空节）
+                    groupView = groupView && !manageMode &&
+                        (state.groupMap.isNotEmpty() || state.presets.buildings.isNotEmpty()),
                     onSetGroupView = { groupView = it },
                     onRoomClick = onRoomClick,
                     onAdd = { grade -> addTarget = grade },
@@ -454,6 +465,7 @@ fun RoomListScreen(
             ssidMap = state.ssidMap,
             groupMap = state.groupMap,
             prefixes = state.ssidPrefixes,
+            schoolName = state.school,
             onApply = onApplyMeta,
             onDismiss = { showSsidTable = false }
         )
@@ -794,6 +806,22 @@ private fun ClassGrid(
         if (defined.isEmpty()) extra else defined + extra
     }
 
+    // 1.21.0：滑动多选。每个格子布局后把根坐标范围记进 tileBounds；手指从某格按下后
+    // 拖过哪格就切换哪格，同一次手势里每格只切一次（拖回去不会又切回来）。
+    // 用普通 HashMap / HashSet：只在手势回调里读写，不参与重组。
+    val tileBounds = remember { HashMap<String, Rect>() }
+    val swipeVisited = remember { HashSet<String>() }
+    val onTileBounds: (String, Rect?) -> Unit = { id, rect ->
+        if (rect == null) tileBounds.remove(id) else tileBounds[id] = rect
+    }
+    val onSwipeStart: () -> Unit = { swipeVisited.clear() }
+    val onSwipeAt: (Offset) -> Unit = { root ->
+        val id = tileBounds.entries.firstOrNull { it.value.contains(root) }?.key
+        if (id != null && swipeVisited.add(id)) {
+            state.classes.firstOrNull { it.id == id }?.let(onToggleSelect)
+        }
+    }
+
     LazyVerticalGrid(
         columns = GridCells.Fixed(4),
         // 没有底部栏，自己避开手势导航条，否则最后一行贴着条子
@@ -827,7 +855,7 @@ private fun ClassGrid(
         }
 
         // 设过分组才出现「按年级 / 按楼层分组」切换；管理模式强制按年级（加班、删除都按年级组织）
-        if (!manageMode && state.groupMap.isNotEmpty()) {
+        if (!manageMode && (state.groupMap.isNotEmpty() || state.presets.buildings.isNotEmpty())) {
             item(key = "group-tabs", span = { GridItemSpan(maxLineSpan) }) {
                 GroupTabs(
                     groupView = groupView,
@@ -840,7 +868,7 @@ private fun ClassGrid(
         if (groupView) {
             // 按楼层 / 路线分组显示：分组顺序按名字里的数字自然排，没设分组的归「未分组」。
             // 这个视图只管看和点进去，不提供「＋ 添加」—— 班级归属年级，加班要切回按年级
-            val sections = RoomGroups.sections(state.classes) { state.groupOf(it) }
+            val sections = RoomGroups.sections(state.classes, state.presets) { state.groupOf(it) }
             sections.forEach { section ->
                 item(
                     key = "group-${section.name}",
@@ -863,7 +891,9 @@ private fun ClassGrid(
                         selected = room.id in selectedIds,
                         onClick = { onRoomClick(room) },
                         onLongPress = onEnterManage,
-                        onToggle = { onToggleSelect(room) },
+                        onSwipeStart = onSwipeStart,
+                        onSwipeAt = onSwipeAt,
+                        onBounds = onTileBounds,
                         onDelete = { onDelete(room) }
                     )
                 }
@@ -891,7 +921,9 @@ private fun ClassGrid(
                         selected = room.id in selectedIds,
                         onClick = { onRoomClick(room) },
                         onLongPress = onEnterManage,
-                        onToggle = { onToggleSelect(room) },
+                        onSwipeStart = onSwipeStart,
+                        onSwipeAt = onSwipeAt,
+                        onBounds = onTileBounds,
                         onDelete = { onDelete(room) }
                     )
                 }
@@ -920,11 +952,13 @@ private fun ClassGrid(
             Text(
                 text = when {
                     manageMode ->
-                        "管理模式：点格子多选，底部可批量移入分组 / 年级；点格子右上角 × 移除班级；" +
-                            "「班号格式」互转编码 2601 ⇄ 手写 1班；「年级管理」改名 / 增删年级；" +
+                        "管理模式：点格子多选，按住拖过多个格子可连续选 / 取消；底部可批量移入分组 / 年级；" +
+                            "点格子右上角 × 移除班级；「班号格式」互转编码 2601 ⇄ 手写 1班；" +
+                            "「年级管理」改名 / 增删年级；" +
                             "「WiFi 对应表」逐班修改，「按规律设 WiFi」按楼层批量生成；点「完成」或空白处退出"
                     groupView ->
                         "当前按楼层 / 路线分组显示（只读视图，不提供加班）；要加班或删除请切回「按年级」\n" +
+                            "学校预设里的楼栋 / 路线即使还没有班也会列出（0 个班），可回管理模式批量移入\n" +
                             "格子第二行是这个班的 WiFi 名，蓝色 = 与你当前连的一致"
                     else ->
                         "点年级右侧的「＋」加班级；要移除班级点顶部「管理」\n" +
@@ -968,7 +1002,7 @@ private fun GradeBanner(onClick: () -> Unit) {
         )
         Spacer(Modifier.width(8.dp))
         Text(
-            text = "改名 · 加年级 · 删空年级",
+            text = "改名 · 加年级 · 删除年级",
             style = MaterialTheme.typography.labelSmall,
             color = scheme.onSecondaryContainer.copy(alpha = 0.85f),
             maxLines = 1,
@@ -985,7 +1019,11 @@ private fun GradeBanner(onClick: () -> Unit) {
 }
 
 /**
- * 年级管理：改名 / 在最后新增年级 / 删除空的最末年级。
+ * 年级管理：改名 / 在最后新增年级 / 删除年级。
+ *
+ * 1.21.0：每一行都带「删除」按钮（以前只有最后一行有，看着像别的年级不能删）。
+ * 点下去先过 [GradeRules.gradeRemovalError]：有班、不是最后一个、不在清单里都在
+ * 弹窗里直接说原因，规则不合就不删。
  *
  * 年级表里的**顺序就是年级序号**（第 1 个 = 本学年入学），`2601` 是哪一年级只看
  * 位置和当前学年 —— 所以新增年级只能加在最后、删除只能删最后且空的（删中间或
@@ -1089,7 +1127,8 @@ private fun GradeManageDialog(
                     Text(
                         text = "年级按顺序对应入学年：第 1 个年级 = 本学年入学，2601 就是它的班；" +
                             "9 月 1 日一过自动升一级。可以改名、在最后新增年级；" +
-                            "只有最后一个且没有班的年级能删。",
+                            "每个年级都能点「删除」，但只有排在最后且没有班的年级能删 —— " +
+                            "删中间或前面的会让后面年级的班号整体错位。",
                         style = MaterialTheme.typography.bodySmall,
                         color = scheme.onSurfaceVariant
                     )
@@ -1120,24 +1159,30 @@ private fun GradeManageDialog(
                                 ) {
                                     Text("改名", fontSize = 13.sp)
                                 }
-                                if (name == defs.lastOrNull()) {
-                                    if (count == 0) {
-                                        TextButton(
-                                            onClick = { onRemove(name) },
-                                            contentPadding = PaddingValues(horizontal = 6.dp)
-                                        ) {
-                                            Text("删除", fontSize = 13.sp, color = scheme.error)
+                                TextButton(
+                                    onClick = {
+                                        val error = GradeRules.gradeRemovalError(name, defs, count)
+                                        if (error != null) {
+                                            notice = error
+                                        } else {
+                                            notice = null
+                                            onRemove(name)
                                         }
-                                    } else {
-                                        Text(
-                                            text = "有班不能删",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = scheme.onSurfaceVariant
-                                        )
-                                    }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 6.dp)
+                                ) {
+                                    Text("删除", fontSize = 13.sp, color = scheme.error)
                                 }
                             }
                         }
+                    }
+                    notice?.let { msg ->
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = msg,
+                            color = scheme.error,
+                            style = MaterialTheme.typography.bodySmall
+                        )
                     }
                     Spacer(Modifier.height(8.dp))
                     OutlinedButton(
@@ -1449,11 +1494,27 @@ private fun ClassTile(
     selected: Boolean = false,
     onClick: () -> Unit,
     onLongPress: () -> Unit,
-    /** 管理模式下点格子：切换选中（不再像以前那样吃掉点击不动）。 */
-    onToggle: () -> Unit = {},
+    /** 管理模式下开始一次「点 / 滑」多选手势：清空本次手势的已切换记录（1.21.0）。 */
+    onSwipeStart: () -> Unit = {},
+    /** 管理模式下手指位于根坐标 [root]（按下点或拖过点）：切换那一格。 */
+    onSwipeAt: (Offset) -> Unit = {},
+    /** 布局后报告本格的根坐标范围（rect = null 表示从界面移除）。 */
+    onBounds: (String, Rect?) -> Unit = { _, _ -> },
     onDelete: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
+    // 1.21.0：滑动多选要把本格坐标换算成根坐标（ClassGrid 用根坐标找手指下的格子）。
+    // 回调都经 rememberUpdatedState 取最新，pointerInput 只按 (room.id, manageMode) 重启 ——
+    // 每次选中变化都重启手势会把正在拖的手指打断。
+    val coords = remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val latestOnClick by rememberUpdatedState(onClick)
+    val latestOnLongPress by rememberUpdatedState(onLongPress)
+    val latestSwipeStart by rememberUpdatedState(onSwipeStart)
+    val latestSwipeAt by rememberUpdatedState(onSwipeAt)
+    val latestBounds by rememberUpdatedState(onBounds)
+    DisposableEffect(room.id) {
+        onDispose { latestBounds(room.id, null) }
+    }
     val done = TileLabeling.isDone(record)
     // 结论八档，判定在 RoomVerdicts（纯逻辑、有单测），这里只管怎么画
     // 1.20.0：判定只认测速时落盘的 SSID，不再拿当前连接去指控"串网"
@@ -1496,17 +1557,44 @@ private fun ClassTile(
                 color = if (manageMode && selected) scheme.primary else borderColor,
                 shape = RoundedCornerShape(10.dp)
             )
+            .onGloballyPositioned { layout ->
+                coords.value = layout
+                latestBounds(room.id, layout.boundsInRoot())
+            }
             // 管理模式下手势只用于**切换选中**：不进详情、也不触发长按。
             // 点击必须由格子吃掉，否则会冒泡到网格层触发「点空白退出」，
-            // 手一偏想点 × 却退出了管理模式
-            .pointerInput(room.id, manageMode, onToggle) {
+            // 手一偏想点 × 却退出了管理模式。
+            // 1.21.0：按下即切换本格，按住拖过其他格子时由 ClassGrid 按根坐标找出
+            // 手指下的格子一起切换；移动事件在这里消费掉，网格不会跟着滚。
+            .pointerInput(room.id, manageMode) {
                 if (manageMode) {
-                    detectTapGestures { onToggle() }
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        // 点在右上角 × 上（已被按钮消费）不参与多选
+                        if (down.isConsumed) return@awaitEachGesture
+                        down.consume()
+                        latestSwipeStart()
+                        coords.value?.takeIf { it.isAttached }
+                            ?.localToRoot(down.position)
+                            ?.let { latestSwipeAt(it) }
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                change.consume()
+                                break
+                            }
+                            change.consume()
+                            coords.value?.takeIf { it.isAttached }
+                                ?.localToRoot(change.position)
+                                ?.let { latestSwipeAt(it) }
+                        }
+                    }
                     return@pointerInput
                 }
                 detectTapGestures(
-                    onTap = { onClick() },
-                    onLongPress = { onLongPress() }
+                    onTap = { latestOnClick() },
+                    onLongPress = { latestOnLongPress() }
                 )
             }
     ) {
