@@ -66,8 +66,9 @@ android {
         //      runCatching；另加全局崩溃记录 CrashLog（filesDir/last_crash.txt，下次启动可复制）；
         //      ④ WiFi 对应表逐班编辑的「楼层 / 分组」输入框旁加 ▾ 下拉，可从学校预设楼层点选，
         //      也可照旧手写。
-        versionCode = 50
-        versionName = "1.24.0"
+        // 51 = 1.25.0：① 班级列表「按楼层 / 路线」分组顺序改为跟学校预设楼栋顺序同步（= 批量填入页拖出来的楼栋顺序；同栋内与手写路线仍自然排，未分组最后）；② 全屏弹窗（批量填入 / 按规律设 WiFi）改 decorFitsSystemWindows = false + 底部操作区单独 navigationBarsPadding，修底部确认按钮被导航栏压住只露蓝边；③ 批量填入选了楼栋后网格仍可上下滑动滚动（手势整块挂网格外层：点 = 选中，长按后拖过 = 连续划选 + 边缘自动滚），不再只能选当前显示的班；④ 批量填入点确认写入后不退出页面：清空已选、刷新未分组列表并提示，可继续分其他班。
+        versionCode = 51
+        versionName = "1.25.0"
     }
 
     buildTypes {

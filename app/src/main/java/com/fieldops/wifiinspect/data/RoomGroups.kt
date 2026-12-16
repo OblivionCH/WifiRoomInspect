@@ -1,5 +1,7 @@
 package com.fieldops.wifiinspect.data
 
+import java.util.Locale
+
 /**
  * 楼层 / 路线分组（1.15.0）。纯函数。
  *
@@ -8,8 +10,11 @@ package com.fieldops.wifiinspect.data
  * - 列表页切换「按年级 / 按楼层·路线」分组显示（高楼层数多的学校，按楼层走更像巡检路线）
  * - [SsidTemplate] 的 `{floor}` 占位符：一个楼层里的 AP 名往往有规律，套同一个模板批量生成
  *
- * 为什么分组顺序按名字里**第一个数字**自然排：现场写分组名基本都是「1楼/2楼/10楼」
- * 或「3F/10F」，字典序会把 10 排到 2 前面。
+ * 分组顺序（1.24.0 起）：学校预设里设了楼栋时，**先按预设楼栋的顺序**（和「批量填入楼层分组」
+ * 里拖动调整的楼栋顺序同一个来源 `SchoolPresets.buildings`），同一栋楼的分组再按名字里的
+ * 数字自然排；不属于任何预设楼栋的手写分组排在预设楼栋之后，仍按数字自然排。
+ * 没设预设时全部按数字自然排 —— 现场写分组名基本都是「1楼/2楼/10楼」或「3F/10F」，
+ * 字典序会把 10 排到 2 前面。
  */
 object RoomGroups {
 
@@ -86,7 +91,7 @@ object RoomGroups {
         }
         val result = ArrayList<Section>(buckets.size)
         buckets.keys.filter { it != UNGROUPED }
-            .sortedWith(ORDER)
+            .sortedWith(orderFor(presets))
             .forEach { name -> result += Section(name, buckets.getValue(name)) }
         buckets[UNGROUPED]?.let { result += Section(UNGROUPED, it) }
         return result
@@ -105,7 +110,34 @@ object RoomGroups {
     ): List<String> =
         (classes.mapNotNull { normalize(groupOf(it)) } + presetNames(presets))
             .distinct()
-            .sortedWith(ORDER)
+            .sortedWith(orderFor(presets))
+
+    /**
+     * 1.24.0：分组显示顺序跟学校预设里的楼栋顺序走（和「批量填入楼层分组」拖出来的
+     * 楼栋顺序同步）—— 属于预设楼栋的分组（「1号楼」「1号楼 101」）按 `buildings` 里的
+     * 先后排，同一栋楼内、以及不属于任何预设楼栋的手写分组，仍按 [ORDER] 自然排。
+     * 没设预设时就是原来的 [ORDER]。
+     */
+    private fun orderFor(presets: SchoolPresets): Comparator<String> {
+        val buildingOrder = HashMap<String, Int>()
+        presets.buildings.forEachIndexed { index, raw ->
+            val key = SchoolPresetRules.normalizeBuilding(raw).lowercase(Locale.US)
+            if (key.isNotEmpty()) buildingOrder.putIfAbsent(key, index)
+        }
+        if (buildingOrder.isEmpty()) return ORDER
+        return Comparator { a, b ->
+            val ra = buildingRank(a, presets, buildingOrder)
+            val rb = buildingRank(b, presets, buildingOrder)
+            if (ra != rb) ra.compareTo(rb) else ORDER.compare(a, b)
+        }
+    }
+
+    /** 分组名属于预设里第几栋楼；认不出（手写路线）返回 [Int.MAX_VALUE] 排在最后。 */
+    private fun buildingRank(name: String, presets: SchoolPresets, order: Map<String, Int>): Int {
+        val building = FloorPicker.parse(name, presets).building ?: return Int.MAX_VALUE
+        val key = SchoolPresetRules.normalizeBuilding(building).lowercase(Locale.US)
+        return order[key] ?: Int.MAX_VALUE
+    }
 
     /**
      * 自然排序键：**按名字里出现的所有数字逐段比较**（1.20.0 起）。

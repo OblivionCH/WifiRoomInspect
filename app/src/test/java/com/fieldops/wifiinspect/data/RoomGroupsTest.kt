@@ -116,9 +116,78 @@ class RoomGroupsTest {
             floorsByBuilding = mapOf("1号楼" to listOf("101"))
         )
         val groups = mapOf("G1-01" to "10楼")
+        // 1.24.0 起预设楼栋优先：1号楼 101（第 1 栋）→ 东楼梯（第 2 栋）→ 手写的 10楼 排最后
         assertEquals(
-            listOf("1号楼 101", "10楼", "东楼梯"),
+            listOf("1号楼 101", "东楼梯", "10楼"),
             RoomGroups.names(rooms, presets) { groups[it.id] }
+        )
+    }
+
+    // ---------------------------------------------------------------- 预设楼栋顺序（1.24.0）
+
+    @Test
+    fun `分组视图先按预设楼栋顺序排_同栋按数字_手写路线排最后`() {
+        val presets = SchoolPresets(
+            buildings = listOf("2号楼", "1号楼", "东楼梯"),
+            floorsByBuilding = mapOf(
+                "1号楼" to listOf("201", "101"),
+                "2号楼" to listOf("301")
+            )
+        )
+        val groups = mapOf(
+            "G1-01" to "10楼",
+            "G1-02" to "1号楼 201",
+            "G2-01" to "2号楼 301",
+            "G2-02" to "东楼梯"
+        )
+        val sections = RoomGroups.sections(rooms, presets) { groups[it.id] }
+        // 2号楼排第 1 → 1号楼（同栋按数字：101 在 201 前）→ 东楼梯 → 手写 10楼 → 未分组
+        assertEquals(
+            listOf("2号楼 301", "1号楼 101", "1号楼 201", "东楼梯", "10楼", "未分组"),
+            sections.map { it.name }
+        )
+        assertEquals(
+            listOf("2号楼 301", "1号楼 101", "1号楼 201", "东楼梯", "10楼"),
+            RoomGroups.names(rooms, presets) { groups[it.id] }
+        )
+    }
+
+    @Test
+    fun `调整预设楼栋顺序后分组视图跟着同步`() {
+        val before = SchoolPresets(
+            buildings = listOf("2号楼", "1号楼"),
+            floorsByBuilding = mapOf(
+                "1号楼" to listOf("101"),
+                "2号楼" to listOf("301")
+            )
+        )
+        val groups = mapOf("G1-01" to "1号楼 101", "G2-01" to "2号楼 301")
+        assertEquals(
+            listOf("2号楼 301", "1号楼 101", "未分组"),
+            RoomGroups.sections(rooms, before) { groups[it.id] }.map { it.name }
+        )
+        // 「批量填入分组」里把 1号楼 拖到 2号楼 前面 → 落盘的 presets 顺序变了 → 分组视图同步
+        val after = SchoolPresetRules.reorderBuildings(before, listOf("1号楼", "2号楼"))
+        assertEquals(
+            listOf("1号楼 101", "2号楼 301", "未分组"),
+            RoomGroups.sections(rooms, after) { groups[it.id] }.map { it.name }
+        )
+    }
+
+    @Test
+    fun `手写的楼栋内分组也按所属预设楼栋排`() {
+        val presets = SchoolPresets(
+            buildings = listOf("2号楼", "1号楼"),
+            floorsByBuilding = mapOf(
+                "1号楼" to listOf("101"),
+                "2号楼" to listOf("301")
+            )
+        )
+        // 「1号楼 999」不在预设楼层里，但楼栋认得出是 1号楼 → 跟 1号楼 一起排
+        val groups = mapOf("G1-01" to "1号楼 999", "G2-01" to "2号楼 301")
+        assertEquals(
+            listOf("2号楼 301", "1号楼 101", "1号楼 999", "未分组"),
+            RoomGroups.sections(rooms, presets) { groups[it.id] }.map { it.name }
         )
     }
 

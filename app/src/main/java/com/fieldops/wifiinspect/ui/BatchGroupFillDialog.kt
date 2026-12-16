@@ -50,6 +50,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
@@ -76,12 +77,18 @@ import kotlinx.coroutines.withTimeoutOrNull
  * 先选楼栋（这栋楼有楼层就再选一层），然后把**还没分组**的班在一个 4 列网格里
  * 逐个点选或按住滑过连续选择，最后一次写入。
  *
- * 1.24.0 的三处改进：
+ * 1.24.0：
  * - **楼栋顺序可拖动**：楼栋那一排横向滚动的胶囊，长按任意一栋拖到另一栋上松手即可调整顺序，
  *   顺序落盘回学校预设（`reorderBuildings`），和学校预设里「楼栋」顺序是同一个；
- * - **没选楼栋时滑动 = 滚列表**：格子只在选中楼栋后才接管手势（点 / 滑选班）；没选楼栋时
- *   格子不拦手势，上下滑动只是滚动列表 —— 不会再出现「一滑就选中、后面的班看不到」；
- * - **选了楼栋后拖到网格顶 / 底会继续自动滚动**（边滚边选），未显示的班也能划到。
+ * - **没选楼栋时滑动 = 滚列表**；**选了楼栋后拖到网格顶 / 底会继续自动滚动**。
+ *
+ * 1.25.0：
+ * - **选班状态下网格照样能滚**：手势整块挂在网格外层（不再每格挂 `pointerInput`）——
+ *   普通上下滑动交给 LazyVerticalGrid 滚动（不再只能选当前屏幕上那几个班）；
+ *   点一下 = 切换选中；**长按到点后拖过格子 = 连续划选**（同时消费移动事件阻止列表滚，
+ *   划到上下边缘仍自动滚、接着切新露出的格子）。格子被滚出屏幕也不会把划选手势弄断。
+ * - **写入后不退出**：点底部确认只写入并刷新「还没分组的班」与已选状态，页面留着，
+ *   可以接着给别的班 / 别的楼栋继续分；底部按钮让出系统导航栏（不再只露一条蓝边）。
  *
  * 只写 `groups`（`RoomMetaPatch.setGroups`），不碰 SSID；已分组的班不列在这里，
  * 要在「逐班编辑」里改，或点分组输入框旁的 × 清掉后再回来。
@@ -107,6 +114,8 @@ internal fun BatchGroupFillDialog(
     var building by remember { mutableStateOf<String?>(null) }
     var floor by remember { mutableStateOf<String?>(null) }
     var selected by remember { mutableStateOf(setOf<String>()) }
+    // 写入成功后在页内显示的提示（页面不关，让用户知道已经写入、可以接着选）
+    var notice by remember { mutableStateOf<String?>(null) }
 
     val floors = building?.let { presets.floorsOf(it) }.orEmpty()
     val group = building?.let { b ->
@@ -127,6 +136,7 @@ internal fun BatchGroupFillDialog(
     val stepPx = with(LocalDensity.current) { 22.dp.toPx() }
     var gridTop by remember { mutableFloatStateOf(0f) }
     var gridBottom by remember { mutableFloatStateOf(0f) }
+    var gridCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var dragging by remember { mutableStateOf(false) }
     var autoDir by remember { mutableIntStateOf(0) }
     // 手指最后位置（非 State，避免每个移动事件都触发重组；只有自动滚动协程读它）
@@ -155,6 +165,11 @@ internal fun BatchGroupFillDialog(
         dragging = false
         autoDir = 0
     }
+    // 网格外层的手势块是长寿命的，回调 / 选中切换都经 rememberUpdatedState 取最新值
+    val latestSwipeStart by rememberUpdatedState(onSwipeStart)
+    val latestSwipeAt by rememberUpdatedState(onSwipeAt)
+    val latestSwipeEnd by rememberUpdatedState(onSwipeEnd)
+    val latestToggle by rememberUpdatedState(toggle)
 
     // 选楼栋状态变了（比如被拖走 / 取消选中）就退出拖选，免得协程还在滚
     LaunchedEffect(selectEnabled) {
@@ -205,7 +220,13 @@ internal fun BatchGroupFillDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        // 1.25.0：decorFitsSystemWindows = false —— Android 15 强制边到边后，Dialog 里
+        // 拿不到系统栏 insets，底部按钮会压在导航栏下面（只露一条蓝边）；关掉后
+        // statusBarsPadding / navigationBarsPadding 才真正拿得到高度。
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
         Surface(
             modifier = Modifier.fillMaxSize(),
@@ -215,8 +236,7 @@ internal fun BatchGroupFillDialog(
                 Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .padding(start = 12.dp, end = 12.dp, top = 8.dp)
             ) {
                 Row(
                     Modifier.fillMaxWidth(),
@@ -229,7 +249,7 @@ internal fun BatchGroupFillDialog(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "① 选楼栋（长按可拖动排序）→ ② 有楼层再选楼层 → ③ 点 / 滑选班级",
+                            text = "① 选楼栋（长按可拖动排序）→ ② 有楼层再选楼层 → ③ 点格子选班 / 长按划过连续选",
                             fontSize = 10.sp,
                             color = scheme.onSurfaceVariant
                         )
@@ -267,6 +287,7 @@ internal fun BatchGroupFillDialog(
                                 dragging = dragBuilding == b,
                                 dropTarget = dragBuilding != null && dropTarget == b && dragBuilding != b,
                                 onClick = {
+                                    notice = null
                                     if (building == b) {
                                         building = null
                                         floor = null
@@ -308,7 +329,7 @@ internal fun BatchGroupFillDialog(
                     Spacer(Modifier.height(8.dp))
                     Text(
                         text = when {
-                            group != null -> "将填入的分组：「$group」；现在可以点 / 滑选下面的班级"
+                            group != null -> "将填入的分组：「$group」；点格子选择，长按后拖过连续选（上下滑动滚列表）"
                             building != null && floors.isNotEmpty() ->
                                 "再选一层楼层 —— 「$building」下面还没定填哪个分组"
                             else -> "先点上面一栋楼 / 一个路线；没选楼栋时上下滑动只是滚动列表，不会选班"
@@ -345,6 +366,14 @@ internal fun BatchGroupFillDialog(
                         contentPadding = PaddingValues(horizontal = 6.dp)
                     ) { Text("清空", fontSize = 12.sp) }
                 }
+                notice?.let { text ->
+                    Text(
+                        text = text,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = scheme.primary
+                    )
+                }
                 Spacer(Modifier.height(4.dp))
 
                 if (unassigned.isEmpty()) {
@@ -360,59 +389,136 @@ internal fun BatchGroupFillDialog(
                         )
                     }
                 } else {
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(4),
-                        state = gridState,
+                    // 1.25.0：手势整块挂在网格外层（不是每格自己挂 pointerInput ——
+                    // 自动滚动时格子被滚出屏幕会连同手势一起销毁，划到一半就断）。
+                    // 普通上下滑动不消费事件 → LazyVerticalGrid 照常滚；点一下 = 切选中；
+                    // 长按到点后进入划选（消费移动阻止滚动、每格一次、到上下边缘自动滚）。
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f)
                             .onGloballyPositioned { layout ->
+                                gridCoords = layout
                                 val bounds = layout.boundsInRoot()
                                 gridTop = bounds.top
                                 gridBottom = bounds.bottom
-                            },
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        contentPadding = PaddingValues(bottom = 8.dp)
+                            }
+                            .pointerInput(selectEnabled) {
+                                if (!selectEnabled) return@pointerInput
+                                val slop = viewConfiguration.touchSlop
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(
+                                        requireUnconsumed = false,
+                                        pass = PointerEventPass.Initial
+                                    )
+                                    if (down.isConsumed) return@awaitEachGesture
+                                    val coords = gridCoords ?: return@awaitEachGesture
+                                    var tapRoot: Offset? = null
+                                    // 1 = 抬手（点击）；2 = 在滑动滚列表 / 被别处消费；null = 长按到点
+                                    val quick = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                                        var outcome = 0
+                                        while (true) {
+                                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                            if (change.isConsumed) {
+                                                outcome = 2
+                                                break
+                                            }
+                                            if (!change.pressed) {
+                                                tapRoot = coords.localToRoot(change.position)
+                                                outcome = 1
+                                                break
+                                            }
+                                            if ((change.position - down.position).getDistance() > slop) {
+                                                outcome = 2
+                                                break
+                                            }
+                                        }
+                                        outcome
+                                    }
+                                    if (quick == 1) {
+                                        tapRoot?.let { root ->
+                                            tileBounds.entries
+                                                .firstOrNull { it.value.contains(root) }?.key
+                                                ?.let(latestToggle)
+                                        }
+                                        return@awaitEachGesture
+                                    }
+                                    if (quick == null) {
+                                        down.consume()
+                                        latestSwipeStart()
+                                        latestSwipeAt(coords.localToRoot(down.position))
+                                        try {
+                                            while (true) {
+                                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                                if (!change.pressed) {
+                                                    change.consume()
+                                                    break
+                                                }
+                                                change.consume()
+                                                latestSwipeAt(coords.localToRoot(change.position))
+                                            }
+                                        } finally {
+                                            latestSwipeEnd()
+                                        }
+                                    }
+                                }
+                            }
                     ) {
-                        items(items = unassigned, key = { it.id }) { room ->
-                            BatchPickTile(
-                                room = room,
-                                selected = room.id in selected,
-                                selectEnabled = selectEnabled,
-                                onBounds = { id, rect ->
-                                    if (rect == null) tileBounds.remove(id) else tileBounds[id] = rect
-                                },
-                                onSwipeStart = onSwipeStart,
-                                onSwipeAt = onSwipeAt,
-                                onSwipeEnd = onSwipeEnd
-                            )
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(4),
+                            state = gridState,
+                            modifier = Modifier.fillMaxSize(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            contentPadding = PaddingValues(bottom = 8.dp)
+                        ) {
+                            items(items = unassigned, key = { it.id }) { room ->
+                                BatchPickTile(
+                                    room = room,
+                                    selected = room.id in selected,
+                                    onBounds = { id, rect ->
+                                        if (rect == null) tileBounds.remove(id) else tileBounds[id] = rect
+                                    }
+                                )
+                            }
                         }
                     }
                 }
 
-                Spacer(Modifier.height(8.dp))
-                Button(
-                    enabled = group != null && selected.isNotEmpty(),
-                    onClick = {
-                        val target = group ?: return@Button
-                        if (selected.isEmpty()) return@Button
-                        onApply(
-                            RoomMetaPatch(setGroups = selected.associateWith { target }),
-                            "已给 ${selected.size} 个班填入分组「$target」"
-                        )
-                        onDismiss()
-                    },
-                    modifier = Modifier.fillMaxWidth().height(42.dp)
+                // 1.25.0：底部操作区单独让出导航栏；写入成功**不关闭**本页 ——
+                // 只清掉已选、由新 groupMap 刷新「还没分组的班」，可以接着分其他班。
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(top = 8.dp, bottom = 8.dp)
                 ) {
-                    Text(
-                        text = when {
-                            group == null -> "先选楼栋 / 楼层"
-                            selected.isEmpty() -> "点或滑过上面的班级来选择"
-                            else -> "给选中的 ${selected.size} 个班填入「$group」"
+                    Button(
+                        enabled = group != null && selected.isNotEmpty(),
+                        onClick = {
+                            val target = group ?: return@Button
+                            val targets = selected.filter { id -> unassigned.any { it.id == id } }
+                            if (targets.isEmpty()) return@Button
+                            onApply(
+                                RoomMetaPatch(setGroups = targets.associateWith { target }),
+                                "已给 ${targets.size} 个班填入分组「$target」"
+                            )
+                            selected = emptySet()
+                            notice = "已填入 ${targets.size} 个班到「$target」，可继续选其它班"
                         },
-                        fontSize = 13.sp
-                    )
+                        modifier = Modifier.fillMaxWidth().height(46.dp)
+                    ) {
+                        Text(
+                            text = when {
+                                group == null -> "先选楼栋 / 楼层"
+                                selected.isEmpty() -> "点格子选择，长按后可划过连续选"
+                                else -> "给选中的 ${selected.size} 个班填入「$group」"
+                            },
+                            fontSize = 13.sp
+                        )
+                    }
                 }
             }
         }
@@ -532,28 +638,19 @@ private fun BuildingChip(
 }
 
 /**
- * 批量选班的一个格子：点一下切换选中，按住滑过也会切换（同一次手势不重复切）。
- * 复刻班级列表 [ClassTile] 在管理模式下的指针处理（已被真机验证过）。
+ * 批量选班的一个格子：只负责画出来 + 上报根坐标（1.24.0 起）。
  *
- * 1.24.0：没选楼栋时（`selectEnabled = false`）不接管手势 —— 不消费触摸事件，
- * 让外层 LazyVerticalGrid 正常上下滚动；选了楼栋才消费手势做点选 / 划选。
+ * 1.25.0：点选 / 长按划选 / 滚动的手势统一挂在网格外层那块 Box 上 ——
+ * 自动滚动时格子被回收也不会把进行中的划选手势一起取消。
  */
 @Composable
 private fun BatchPickTile(
     room: RoomInfo,
     selected: Boolean,
-    selectEnabled: Boolean,
-    onBounds: (String, Rect?) -> Unit,
-    onSwipeStart: () -> Unit,
-    onSwipeAt: (Offset) -> Unit,
-    onSwipeEnd: () -> Unit
+    onBounds: (String, Rect?) -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
-    val coords = remember { mutableStateOf<LayoutCoordinates?>(null) }
     val latestBounds by rememberUpdatedState(onBounds)
-    val latestSwipeStart by rememberUpdatedState(onSwipeStart)
-    val latestSwipeAt by rememberUpdatedState(onSwipeAt)
-    val latestSwipeEnd by rememberUpdatedState(onSwipeEnd)
     DisposableEffect(room.id) {
         onDispose { latestBounds(room.id, null) }
     }
@@ -569,32 +666,7 @@ private fun BatchPickTile(
                 shape = RoundedCornerShape(8.dp)
             )
             .onGloballyPositioned { layout ->
-                coords.value = layout
                 latestBounds(room.id, layout.boundsInRoot())
-            }
-            .pointerInput(room.id, selectEnabled) {
-                if (!selectEnabled) return@pointerInput
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    if (down.isConsumed) return@awaitEachGesture
-                    down.consume()
-                    latestSwipeStart()
-                    coords.value?.localToRoot(down.position)?.let(latestSwipeAt)
-                    try {
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!change.pressed) {
-                                change.consume()
-                                break
-                            }
-                            change.consume()
-                            coords.value?.localToRoot(change.position)?.let(latestSwipeAt)
-                        }
-                    } finally {
-                        latestSwipeEnd()
-                    }
-                }
             },
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center

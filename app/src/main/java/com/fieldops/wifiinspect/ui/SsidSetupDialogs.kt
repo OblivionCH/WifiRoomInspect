@@ -600,7 +600,12 @@ internal fun SsidRuleDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        // 1.25.0：decorFitsSystemWindows = false —— 全屏弹窗自己用 insets 让开系统栏
+        // （否则 Android 15 边到边下底部按钮会被导航栏压住，只露一条蓝边）。
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
         Surface(
             modifier = Modifier.fillMaxSize(),
@@ -610,8 +615,7 @@ internal fun SsidRuleDialog(
                 Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .padding(start = 12.dp, end = 12.dp, top = 8.dp)
             ) {
                 Row(
                     Modifier.fillMaxWidth(),
@@ -786,22 +790,32 @@ internal fun SsidRuleDialog(
                         }
                     }
                 }
-                Spacer(Modifier.height(8.dp))
-                Button(
-                    enabled = plan.hasWork,
-                    onClick = {
-                        val patch = RoomMetaPatch(
-                            setSsids = plan.validRows.associate { it.room.id to it.ssid.orEmpty() }
-                        )
-                        onApply(patch, "已按规律给「$selected」的 ${patch.setSsids.size} 个班写入 WiFi 名")
-                        onDismiss()
-                    },
-                    modifier = Modifier.fillMaxWidth().height(42.dp)
+                // 1.25.0：底部按钮单独让出导航栏，避免被手势条 / 三键导航栏压住
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(top = 8.dp, bottom = 8.dp)
                 ) {
-                    Text(
-                        text = if (plan.hasWork) "写入 ${plan.validRows.size} 个" else "写入",
-                        fontSize = 13.sp
-                    )
+                    Button(
+                        enabled = plan.hasWork,
+                        onClick = {
+                            val patch = RoomMetaPatch(
+                                setSsids = plan.validRows.associate { it.room.id to it.ssid.orEmpty() }
+                            )
+                            onApply(
+                                patch,
+                                "已按规律给「$selected」的 ${patch.setSsids.size} 个班写入 WiFi 名"
+                            )
+                            onDismiss()
+                        },
+                        modifier = Modifier.fillMaxWidth().height(46.dp)
+                    ) {
+                        Text(
+                            text = if (plan.hasWork) "写入 ${plan.validRows.size} 个" else "写入",
+                            fontSize = 13.sp
+                        )
+                    }
                 }
             }
         }
