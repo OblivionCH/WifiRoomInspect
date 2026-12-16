@@ -18,8 +18,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -27,11 +26,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
@@ -562,6 +559,7 @@ internal fun SsidRuleDialog(
     onDismiss: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
+    val insets = rememberModalSafeInsets()
     val prefixes = presets.ssidPrefixes
     // 1.24.0：全屏 Dialog 布局（不再嵌 AlertDialog / 嵌套滚动），计算全部兜底
     val groups = remember(classes, groupMap, presets) {
@@ -605,7 +603,7 @@ internal fun SsidRuleDialog(
             Column(
                 Modifier
                     .fillMaxSize()
-                    .statusBarsPadding()
+                    .padding(top = insets.top)
                     .padding(start = 12.dp, end = 12.dp, top = 8.dp)
             ) {
                 Row(
@@ -781,12 +779,12 @@ internal fun SsidRuleDialog(
                         }
                     }
                 }
-                // 1.25.0：底部按钮单独让出导航栏，避免被手势条 / 三键导航栏压住
+                // 1.28.0：底部按钮固定在底部自算安全区（读不到系统栏 inset 时兜底 48dp），
+                // 不再只靠 navigationBarsPadding()（个别 ROM 的 Dialog 窗口读到 0 时按钮被压住）。
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(top = 8.dp, bottom = 8.dp)
+                        .padding(top = 8.dp, bottom = insets.bottom + 8.dp)
                 ) {
                     Button(
                         enabled = plan.hasWork,
@@ -932,6 +930,7 @@ private fun GroupPickDialog(
     onDismiss: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
+    val insets = rememberModalSafeInsets()
     val buildings = remember(presets) {
         runCatching {
             presets.buildings.map { SchoolPresetRules.normalizeBuilding(it) }
@@ -953,120 +952,157 @@ private fun GroupPickDialog(
     val manualError = remember(manual) {
         runCatching { RoomGroups.validate(manual) }.getOrNull()
     }
-    AlertDialog(
+    Dialog(
         onDismissRequest = onDismiss,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-        title = { Text("「$roomLabel」的楼层 / 分组", fontSize = 16.sp) },
-        text = {
+        // 1.28.0：不再用 AlertDialog —— 它的「确定」按钮会随 430dp 滚动区 / 软键盘被挤出屏幕，
+        // 现场反馈「下方确认按钮还是没显示」。改成和「批量填入 / 按规律设 WiFi」同一套全屏布局：
+        // 中间内容单独滚动，底部「确定」固定在最下方，并按自算安全边距让开系统栏 / 导航栏 / 键盘。
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = scheme.background
+        ) {
             Column(
                 Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 430.dp)
-                    .verticalScroll(rememberScrollState())
+                    .fillMaxSize()
+                    .padding(top = insets.top)
+                    .imePadding()
+                    .padding(start = 12.dp, end = 12.dp, top = 8.dp)
             ) {
-                if (buildings.isEmpty()) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Text(
-                        text = "学校预设里还没设楼栋 / 路线；可以直接在下面手写分组名（例如 3楼、东楼梯），" +
-                            "或去学校列表「管理 → 预设」里加楼栋 / 楼层。",
-                        fontSize = 11.sp,
-                        lineHeight = 15.sp,
-                        color = scheme.onSurfaceVariant
+                        text = "「$roomLabel」的楼层 / 分组",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
-                } else {
-                    Text(
-                        text = "① 选楼栋 / 路线",
-                        fontSize = 11.sp,
-                        color = scheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(5.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        buildings.forEach { b ->
-                            val selected = building?.let {
-                                SchoolPresetRules.normalizeBuilding(it)
-                                    .equals(SchoolPresetRules.normalizeBuilding(b), ignoreCase = true)
-                            } == true
-                            PickerChip(
-                                text = b,
-                                selected = selected,
-                                onClick = {
-                                    building = b
-                                    // 只点楼栋 = 先按「楼栋名」填；下面点楼层会覆盖成「楼栋 楼层」
-                                    manual = b
+                    TextButton(onClick = onDismiss) { Text("取消") }
+                }
+                Spacer(Modifier.height(8.dp))
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    item(key = "pick") {
+                        Column {
+                            if (buildings.isEmpty()) {
+                                Text(
+                                    text = "学校预设里还没设楼栋 / 路线；可以直接在下面手写分组名（例如 3楼、东楼梯），" +
+                                        "或去学校列表「管理 → 预设」里加楼栋 / 楼层。",
+                                    fontSize = 11.sp,
+                                    lineHeight = 15.sp,
+                                    color = scheme.onSurfaceVariant
+                                )
+                            } else {
+                                Text(
+                                    text = "① 选楼栋 / 路线（楼层不用选也能确定）",
+                                    fontSize = 11.sp,
+                                    color = scheme.onSurfaceVariant
+                                )
+                                Spacer(Modifier.height(5.dp))
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    buildings.forEach { b ->
+                                        val selected = building?.let {
+                                            SchoolPresetRules.normalizeBuilding(it)
+                                                .equals(SchoolPresetRules.normalizeBuilding(b), ignoreCase = true)
+                                        } == true
+                                        PickerChip(
+                                            text = b,
+                                            selected = selected,
+                                            onClick = {
+                                                building = b
+                                                // 只点楼栋 = 先按「楼栋名」填；下面点楼层会覆盖成「楼栋 楼层」
+                                                manual = b
+                                            }
+                                        )
+                                    }
                                 }
-                            )
-                        }
-                    }
-                    if (currentBuilding != null) {
-                        Spacer(Modifier.height(10.dp))
-                        Text(
-                            text = "② 选「$currentBuilding」的楼层 / 房间号" +
-                                "（只写楼栋名就保持上一步的「$currentBuilding」）",
-                            fontSize = 11.sp,
-                            lineHeight = 15.sp,
-                            color = scheme.onSurfaceVariant
-                        )
-                        Spacer(Modifier.height(5.dp))
-                        if (floors.isEmpty()) {
-                            Text(
-                                text = "这栋楼还没设楼层 / 房间号；可去学校预设里加，或直接在下面手写。",
-                                fontSize = 11.sp,
-                                lineHeight = 15.sp,
-                                color = scheme.onSurfaceVariant
-                            )
-                        } else {
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                floors.forEach { floor ->
-                                    val composed = runCatching {
-                                        FloorPicker.compose(currentBuilding, floor)
-                                    }.getOrNull().orEmpty()
-                                    val selected = composed.isNotEmpty() &&
-                                        manual.trim().equals(composed, ignoreCase = true)
-                                    PickerChip(
-                                        text = floor,
-                                        selected = selected,
-                                        onClick = { if (composed.isNotEmpty()) manual = composed }
+                                if (currentBuilding != null) {
+                                    Spacer(Modifier.height(10.dp))
+                                    Text(
+                                        text = "② 选「$currentBuilding」的楼层 / 房间号（可不选：只留楼栋名也行）",
+                                        fontSize = 11.sp,
+                                        lineHeight = 15.sp,
+                                        color = scheme.onSurfaceVariant
                                     )
+                                    Spacer(Modifier.height(5.dp))
+                                    if (floors.isEmpty()) {
+                                        Text(
+                                            text = "这栋楼还没设楼层 / 房间号；可去学校预设里加，或直接在下面手写。",
+                                            fontSize = 11.sp,
+                                            lineHeight = 15.sp,
+                                            color = scheme.onSurfaceVariant
+                                        )
+                                    } else {
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            floors.forEach { floor ->
+                                                val composed = runCatching {
+                                                    FloorPicker.compose(currentBuilding, floor)
+                                                }.getOrNull().orEmpty()
+                                                val selected = composed.isNotEmpty() &&
+                                                    manual.trim().equals(composed, ignoreCase = true)
+                                                PickerChip(
+                                                    text = floor,
+                                                    selected = selected,
+                                                    onClick = { if (composed.isNotEmpty()) manual = composed }
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                text = "③ 也可直接手写 / 修改分组名（不选楼层也行）",
+                                fontSize = 11.sp,
+                                color = scheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            OutlinedTextField(
+                                value = manual,
+                                onValueChange = { manual = it.take(RoomGroups.MAX_LENGTH) },
+                                singleLine = true,
+                                isError = manualError != null,
+                                placeholder = { Text("例如：1号楼 3楼 / 3楼 / 东楼梯", fontSize = 12.sp) },
+                                supportingText = manualError?.let { err -> { Text(err, fontSize = 11.sp) } },
+                                textStyle = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.fillMaxWidth()
+                            )
                         }
                     }
                 }
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    text = "③ 也可直接手写 / 修改分组名",
-                    fontSize = 11.sp,
-                    color = scheme.onSurfaceVariant
-                )
-                Spacer(Modifier.height(4.dp))
-                OutlinedTextField(
-                    value = manual,
-                    onValueChange = { manual = it.take(RoomGroups.MAX_LENGTH) },
-                    singleLine = true,
-                    isError = manualError != null,
-                    placeholder = { Text("例如：1号楼 3楼 / 3楼 / 东楼梯", fontSize = 12.sp) },
-                    supportingText = manualError?.let { err -> { Text(err, fontSize = 11.sp) } },
-                    textStyle = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                // 1.28.0：确定按钮固定在底部安全区（不再放在 AlertDialog 的 confirmButton）
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp, bottom = insets.bottom + 8.dp)
+                ) {
+                    Button(
+                        onClick = { onConfirm(manual.trim()) },
+                        enabled = manualError == null,
+                        modifier = Modifier.fillMaxWidth().height(46.dp)
+                    ) {
+                        Text("确定", fontSize = 13.sp)
+                    }
+                }
             }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { onConfirm(manual.trim()) },
-                enabled = manualError == null
-            ) { Text("确定") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
         }
-    )
+    }
 }
 
 /**

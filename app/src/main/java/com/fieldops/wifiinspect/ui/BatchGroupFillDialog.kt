@@ -18,9 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -90,6 +88,11 @@ import kotlinx.coroutines.withTimeoutOrNull
  * - **写入后不退出**：点底部确认只写入并刷新「还没分组的班」与已选状态，页面留着，
  *   可以接着给别的班 / 别的楼栋继续分；底部按钮让出系统导航栏（不再只露一条蓝边）。
  *
+ * 1.28.0：
+ * - **楼层改成可选**：选了有楼层的楼栋但不点楼层，也直接按**楼栋名**填入（楼层只是细化项）；
+ * - 底部确认区 / 顶部标题改用 `rememberModalSafeInsets()` 自算安全边距（读不到系统栏 inset 时兜底），
+ *   不再只依赖 `navigationBarsPadding()` —— 个别 ROM 的 Dialog 窗口读到 0 时按钮又被压住。
+ *
  * 只写 `groups`（`RoomMetaPatch.setGroups`），不碰 SSID；已分组的班不列在这里，
  * 要在「逐班编辑」里改，或点分组输入框旁的 × 清掉后再回来。
  */
@@ -118,13 +121,12 @@ internal fun BatchGroupFillDialog(
     var notice by remember { mutableStateOf<String?>(null) }
 
     val floors = building?.let { presets.floorsOf(it) }.orEmpty()
+    // 1.28.0：楼层不是必选项 —— 选了楼栋没选楼层时，分组就取楼栋名本身（floor = null → 楼栋名）；
+    // 点了楼层才细化成「楼栋 楼层」。
     val group = building?.let { b ->
-        if (floors.isEmpty()) {
-            FloorPicker.compose(b, null)
-        } else {
-            floor?.let { FloorPicker.compose(b, it) }
-        }
+        floor?.let { FloorPicker.compose(b, it) } ?: FloorPicker.compose(b, null)
     }
+    val insets = rememberModalSafeInsets()
     // 1.24.0：没选楼栋时格子不接管手势 → 滑动只滚列表；选了楼栋才进入「选班模式」
     val selectEnabled = building != null
 
@@ -235,7 +237,7 @@ internal fun BatchGroupFillDialog(
             Column(
                 Modifier
                     .fillMaxSize()
-                    .statusBarsPadding()
+                    .padding(top = insets.top)
                     .padding(start = 12.dp, end = 12.dp, top = 8.dp)
             ) {
                 Row(
@@ -249,7 +251,7 @@ internal fun BatchGroupFillDialog(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "① 选楼栋（长按可拖动排序）→ ② 有楼层再选楼层 → ③ 点格子选班 / 长按划过连续选",
+                            text = "① 选楼栋（长按可拖动排序）→ ② 选楼层（可不选）→ ③ 点格子选班 / 长按划过连续选",
                             fontSize = 10.sp,
                             color = scheme.onSurfaceVariant
                         )
@@ -329,10 +331,12 @@ internal fun BatchGroupFillDialog(
                     Spacer(Modifier.height(8.dp))
                     Text(
                         text = when {
-                            group != null -> "将填入的分组：「$group」；点格子选择，长按后拖过连续选（上下滑动滚列表）"
-                            building != null && floors.isNotEmpty() ->
-                                "再选一层楼层 —— 「$building」下面还没定填哪个分组"
-                            else -> "先点上面一栋楼 / 一个路线；没选楼栋时上下滑动只是滚动列表，不会选班"
+                            group == null ->
+                                "先点上面一栋楼 / 一个路线；没选楼栋时上下滑动只是滚动列表，不会选班"
+                            floor == null && floors.isNotEmpty() ->
+                                "将按楼栋名「$group」填入（楼层不是必选；点上面楼层可细化成「楼栋 楼层」）；" +
+                                    "点格子选择，长按后拖过连续选"
+                            else -> "将填入的分组：「$group」；点格子选择，长按后拖过连续选（上下滑动滚列表）"
                         },
                         fontSize = 11.sp,
                         fontWeight = if (group != null) FontWeight.Medium else FontWeight.Normal,
@@ -492,8 +496,7 @@ internal fun BatchGroupFillDialog(
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(top = 8.dp, bottom = 8.dp)
+                        .padding(top = 8.dp, bottom = insets.bottom + 8.dp)
                 ) {
                     Button(
                         enabled = group != null && selected.isNotEmpty(),
@@ -512,7 +515,7 @@ internal fun BatchGroupFillDialog(
                     ) {
                         Text(
                             text = when {
-                                group == null -> "先选楼栋 / 楼层"
+                                group == null -> "先选楼栋 / 路线"
                                 selected.isEmpty() -> "点格子选择，长按后可划过连续选"
                                 else -> "给选中的 ${selected.size} 个班填入「$group」"
                             },
