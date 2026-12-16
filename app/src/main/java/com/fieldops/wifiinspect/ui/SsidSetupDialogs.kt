@@ -34,8 +34,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -188,10 +186,6 @@ private fun EditTable(
 ) {
     val scheme = MaterialTheme.colorScheme
     val prefixes = presets.ssidPrefixes
-    // 1.24.0：分组输入框右侧 ▾ 的下拉选项 = 学校预设里的楼栋 / 楼层（拍平后的分组值）
-    val presetGroups = remember(presets) {
-        runCatching { RoomGroups.presetNames(presets) }.getOrElse { emptyList() }
-    }
     // 草稿只在打开弹窗（或班级清单变化）时按当前值初始化一次：
     // 1.22.0 起「分组 ×」会立刻调 onApply 清掉已保存的分组，不能因此把别的行还没保存的草稿冲掉
     val ssidDraft = remember(classes) {
@@ -223,13 +217,9 @@ private fun EditTable(
             }
         }
         Text(
-            text = if (presetGroups.isEmpty()) {
-                "每行最右列「楼层 / 分组」就是楼层信息录入处：可直接手写，也可" +
-                    "点右侧 ▾；去学校列表「管理 → 预设」设好楼栋 / 楼层后，▾ 里能直接选预设。"
-            } else {
-                "每行最右列「楼层 / 分组」就是楼层信息录入处：可手写，也可点右侧 ▾ " +
-                    "从楼层预设里选（共 ${presetGroups.size} 个）。"
-            },
+            text = "每行最右列「楼层 / 分组」就是楼层信息录入处：点一下输入框打开选择" +
+                "（先选楼栋 / 路线，再选这栋楼的楼层 / 房间号，也可在弹窗里直接手写）；" +
+                "学校预设里还没设时照样能手写。已填分组时点右侧 × 一键清掉。",
             fontSize = 10.sp,
             lineHeight = 14.sp,
             color = scheme.onSurfaceVariant,
@@ -274,7 +264,7 @@ private fun EditTable(
             )
             Spacer(Modifier.width(4.dp))
             Text(
-                "楼层 / 分组（▾ 预设 · × 清除）",
+                "楼层 / 分组（点选 · × 清）",
                 fontSize = 10.sp,
                 color = scheme.onSurfaceVariant,
                 modifier = Modifier.weight(1.05f)
@@ -316,13 +306,13 @@ private fun EditTable(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         GroupField(
+                            roomLabel = room.labelDisplay,
                             value = groupDraft[room.id].orEmpty(),
                             onValueChange = {
                                 groupDraft[room.id] = it
                                 notice = null
                             },
-                            options = presetGroups,
-                            onPicked = { notice = null },
+                            presets = presets,
                             modifier = Modifier.weight(1f)
                         )
                         val hasGroup = !groupDraft[room.id].isNullOrBlank()
@@ -873,82 +863,210 @@ private fun InlineField(
 }
 
 /**
- * 「楼层 / 分组」小输入框 + 右侧 ▾ 下拉（1.24.0）：既能手写任意分组名，也能从学校预设的
- * 楼栋 / 楼层里点选（选项来自 [RoomGroups.presetNames]，例如「1号楼 1楼」「3楼」）。
+ * 「楼层 / 分组」点击选择框（1.24.0 加下拉，1.27.0 改成点输入框弹选择）。
+ *
+ * 为什么去掉右侧 ▾：▾ 和 × 紧挨着，现场老点错（想清除结果开了下拉 / 想下拉点了清除）；
+ * 现在整个输入框就是选择入口，点一下弹出层级选择 —— **先选楼栋 / 路线，再选这栋楼的
+ * 楼层 / 房间号**，不再把「1号楼 101」「1号楼 102」…拍平成几十个选项挤在一起；
+ * 弹窗底部仍留手写框，不在预设里的分组名照样能填。
  */
 @Composable
 private fun GroupField(
+    roomLabel: String,
     value: String,
     onValueChange: (String) -> Unit,
-    options: List<String>,
-    onPicked: () -> Unit,
+    presets: SchoolPresets,
     modifier: Modifier = Modifier
 ) {
     val scheme = MaterialTheme.colorScheme
-    var expanded by remember { mutableStateOf(false) }
-    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        Box(
+    var opening by remember { mutableStateOf(false) }
+    Box(modifier) {
+        Row(
             Modifier
-                .weight(1f)
+                .fillMaxWidth()
                 .clip(RoundedCornerShape(6.dp))
                 .background(scheme.surfaceVariant.copy(alpha = 0.55f))
-                .padding(horizontal = 5.dp, vertical = 8.dp)
+                .clickable { opening = true }
+                .padding(horizontal = 5.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            BasicTextField(
-                value = value,
-                onValueChange = onValueChange,
-                singleLine = true,
-                textStyle = MaterialTheme.typography.bodySmall.copy(
-                    color = scheme.onSurface,
-                    fontSize = 12.sp
-                ),
-                modifier = Modifier.fillMaxWidth(),
-                decorationBox = { inner ->
-                    Box {
-                        if (value.isEmpty()) {
-                            Text(
-                                text = "楼层/分组",
-                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-                                color = scheme.onSurfaceVariant.copy(alpha = 0.7f),
-                                maxLines = 1
-                            )
-                        }
-                        inner()
-                    }
-                }
+            Text(
+                text = value.ifBlank { "选楼层/分组" },
+                fontSize = if (value.isBlank()) 11.sp else 12.sp,
+                color = if (value.isBlank()) {
+                    scheme.onSurfaceVariant.copy(alpha = 0.7f)
+                } else {
+                    scheme.onSurface
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth()
             )
         }
-        Box {
-            Text(
-                text = "▾",
-                fontSize = 13.sp,
-                color = scheme.primary,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .clickable { expanded = true }
-                    .padding(horizontal = 3.dp, vertical = 6.dp)
+        if (opening) {
+            GroupPickDialog(
+                roomLabel = roomLabel,
+                initial = value,
+                presets = presets,
+                onConfirm = {
+                    onValueChange(it)
+                    opening = false
+                },
+                onDismiss = { opening = false }
             )
-            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                if (options.isEmpty()) {
-                    DropdownMenuItem(
-                        text = { Text("还没设楼层预设（去学校「管理 → 预设」里加）", fontSize = 12.sp) },
-                        onClick = { expanded = false }
-                    )
-                } else {
-                    options.forEach { option ->
-                        DropdownMenuItem(
-                            text = { Text(option, fontSize = 12.sp) },
-                            onClick = {
-                                onValueChange(option)
-                                expanded = false
-                                onPicked()
-                            }
-                        )
-                    }
-                }
-            }
         }
     }
+}
+
+/**
+ * 「楼层 / 分组」层级选择弹窗（1.27.0）：① 选楼栋 / 路线 → ② 选这栋楼的楼层 / 房间号
+ * → ③ 也可在底部手写 / 修改。楼栋与楼层分开列，避免「楼栋+楼层」合并后选项爆炸。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun GroupPickDialog(
+    roomLabel: String,
+    initial: String,
+    presets: SchoolPresets,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    val buildings = remember(presets) {
+        runCatching {
+            presets.buildings.map { SchoolPresetRules.normalizeBuilding(it) }
+                .filter { it.isNotEmpty() }
+                .distinct()
+        }.getOrElse { emptyList() }
+    }
+    val parsed = remember(initial, presets) {
+        runCatching { FloorPicker.parse(initial, presets) }.getOrNull()
+    }
+    var building by remember { mutableStateOf(parsed?.building) }
+    var manual by remember { mutableStateOf(initial) }
+    val currentBuilding = building
+    val floors = remember(currentBuilding, presets) {
+        currentBuilding?.let { b ->
+            runCatching { presets.floorsOf(b) }.getOrElse { emptyList() }
+        }.orEmpty()
+    }
+    val manualError = remember(manual) {
+        runCatching { RoomGroups.validate(manual) }.getOrNull()
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        title = { Text("「$roomLabel」的楼层 / 分组", fontSize = 16.sp) },
+        text = {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 430.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                if (buildings.isEmpty()) {
+                    Text(
+                        text = "学校预设里还没设楼栋 / 路线；可以直接在下面手写分组名（例如 3楼、东楼梯），" +
+                            "或去学校列表「管理 → 预设」里加楼栋 / 楼层。",
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                        color = scheme.onSurfaceVariant
+                    )
+                } else {
+                    Text(
+                        text = "① 选楼栋 / 路线",
+                        fontSize = 11.sp,
+                        color = scheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(5.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        buildings.forEach { b ->
+                            val selected = building?.let {
+                                SchoolPresetRules.normalizeBuilding(it)
+                                    .equals(SchoolPresetRules.normalizeBuilding(b), ignoreCase = true)
+                            } == true
+                            PickerChip(
+                                text = b,
+                                selected = selected,
+                                onClick = {
+                                    building = b
+                                    // 只点楼栋 = 先按「楼栋名」填；下面点楼层会覆盖成「楼栋 楼层」
+                                    manual = b
+                                }
+                            )
+                        }
+                    }
+                    if (currentBuilding != null) {
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            text = "② 选「$currentBuilding」的楼层 / 房间号" +
+                                "（只写楼栋名就保持上一步的「$currentBuilding」）",
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                            color = scheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(5.dp))
+                        if (floors.isEmpty()) {
+                            Text(
+                                text = "这栋楼还没设楼层 / 房间号；可去学校预设里加，或直接在下面手写。",
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp,
+                                color = scheme.onSurfaceVariant
+                            )
+                        } else {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                floors.forEach { floor ->
+                                    val composed = runCatching {
+                                        FloorPicker.compose(currentBuilding, floor)
+                                    }.getOrNull().orEmpty()
+                                    val selected = composed.isNotEmpty() &&
+                                        manual.trim().equals(composed, ignoreCase = true)
+                                    PickerChip(
+                                        text = floor,
+                                        selected = selected,
+                                        onClick = { if (composed.isNotEmpty()) manual = composed }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "③ 也可直接手写 / 修改分组名",
+                    fontSize = 11.sp,
+                    color = scheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(4.dp))
+                OutlinedTextField(
+                    value = manual,
+                    onValueChange = { manual = it.take(RoomGroups.MAX_LENGTH) },
+                    singleLine = true,
+                    isError = manualError != null,
+                    placeholder = { Text("例如：1号楼 3楼 / 3楼 / 东楼梯", fontSize = 12.sp) },
+                    supportingText = manualError?.let { err -> { Text(err, fontSize = 11.sp) } },
+                    textStyle = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(manual.trim()) },
+                enabled = manualError == null
+            ) { Text("确定") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        }
+    )
 }
 
 /**

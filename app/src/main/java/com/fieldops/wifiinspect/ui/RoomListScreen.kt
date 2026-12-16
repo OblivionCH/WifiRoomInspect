@@ -534,59 +534,57 @@ private fun ListHeader(
             .statusBarsPadding()
             .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 14.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                // 1.26.0：第一行 = 校名 ▾ + 版本号。版本号从日期行挪回学校信息行右侧，
-                // 和右边三个动作（管理 / 导出 / 状态图）同一行；校名用 fill = false，
-                // 名字短时版本号紧跟校名，名字太长时先截校名、不挤掉版本号。
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    // 标题位置给**校名**，不再是「班级巡检」四个字。
-                    // App 名字在图标上已经有了，进到这一页之后用户最需要确认的是
-                    // "我现在站在哪所学校里" —— 尤其两台设备跑同一所学校、
-                    // 或者上午在附属中学下午在本部的时候。带上 ▾ 表示这里能点。
-                    Row(
-                        verticalAlignment = Alignment.Bottom,
-                        modifier = Modifier
-                            .weight(1f, fill = false)
-                            .clip(RoundedCornerShape(50))
-                            .clickable(onClick = onOpenSchoolPicker)
-                            .padding(end = 2.dp)
-                    ) {
-                        Text(
-                            text = state.school.ifBlank { "班级巡检" },
-                            color = scheme.onPrimary,
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        Text(
-                            text = "▾",
-                            color = scheme.onPrimary.copy(alpha = 0.85f),
-                            fontSize = 15.sp,
-                            modifier = Modifier.padding(start = 4.dp, bottom = 3.dp)
-                        )
-                    }
-                    if (versionName.isNotEmpty()) {
-                        Spacer(Modifier.width(5.dp))
-                        Text(
-                            text = "v$versionName",
-                            color = scheme.onPrimary.copy(alpha = 0.65f),
-                            fontSize = 10.sp,
-                            modifier = Modifier.padding(bottom = 3.dp)
-                        )
-                    }
-                }
-                Spacer(Modifier.height(4.dp))
-                // 日期胶囊 + 右侧的「小结」并排
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+        // 1.27.0：第一行只留学校信息（校名 ▾ + 版本号）—— 三个动作整体挪到下一行
+        // 和日期胶囊同行；「小结」挪到飞书那一行最右边（见下面 FeishuBar）
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // 标题位置给**校名**，不再是「班级巡检」四个字。
+            // App 名字在图标上已经有了，进到这一页之后用户最需要确认的是
+            // "我现在站在哪所学校里" —— 尤其两台设备跑同一所学校、
+            // 或者上午在附属中学下午在本部的时候。带上 ▾ 表示这里能点。
+            Row(
+                verticalAlignment = Alignment.Bottom,
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .clip(RoundedCornerShape(50))
+                    .clickable(onClick = onOpenSchoolPicker)
+                    .padding(end = 2.dp)
+            ) {
+                Text(
+                    text = state.school.ifBlank { "班级巡检" },
+                    color = scheme.onPrimary,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                Text(
+                    text = "▾",
+                    color = scheme.onPrimary.copy(alpha = 0.85f),
+                    fontSize = 15.sp,
+                    modifier = Modifier.padding(start = 4.dp, bottom = 3.dp)
+                )
+            }
+            if (versionName.isNotEmpty()) {
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    text = "v$versionName",
+                    color = scheme.onPrimary.copy(alpha = 0.65f),
+                    fontSize = 10.sp,
+                    modifier = Modifier.padding(bottom = 3.dp)
+                )
+            }
+        }
+        Spacer(Modifier.height(5.dp))
+        // 第二行：左边日期胶囊，右边「管理 / 导出 / 状态图」三个统一的小号半透明胶囊
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                 // 日期本身是入口。做成带底色的胶囊而不是一行灰字：灰字没人会想到能点，
                 // 而周次切换是这个页面唯一的"翻看历史"入口
                 Row(
@@ -632,17 +630,9 @@ private fun ListHeader(
                         lineHeight = 9.sp
                     )
                 }
-                Spacer(Modifier.weight(1f))
-                // 巡检小结：一段可直接复制到工作群的文字，带"哪个班、什么问题、哪几个没做完"
-                TopBarText(
-                    text = "小结",
-                    onClick = onSummary,
-                    enabled = !state.busy
-                )
-                }
             }
-            // 1.26.0：管理 / 导出 / 状态图 统一成同一套小号半透明胶囊（无描边、
-            // 同高度 28dp、同字号 11sp），三个并排缩到一行；版本号已挪到左边学校信息行右侧
+            // 1.26.0 起：管理 / 导出 / 状态图 统一成同一套小号半透明胶囊（无描边、
+            // 同高度 28dp、同字号 11sp）；1.27.0 起整体挪到日期这一行，三个并排靠右
             Spacer(Modifier.width(4.dp))
             TopBarPill(
                 text = if (manageMode) "完成" else "管理",
@@ -651,7 +641,7 @@ private fun ListHeader(
             )
             Spacer(Modifier.width(4.dp))
             // 导出 / 状态图：和学校列表、检查更新统一成「半透明底胶囊、无描边」，
-            // 文案压到最短（导出 / 状态图）；标题是校名，宽度留给它
+            // 文案压到最短（导出 / 状态图）
             TopBarPill(
                 text = if (state.busy) "处理中…" else "导出",
                 onClick = onExport,
@@ -724,7 +714,19 @@ private fun ListHeader(
         }
 
         Spacer(Modifier.height(9.dp))
-        FeishuBar(state = state, onClick = onOpenFeishu)
+        // 1.27.0：飞书状态行最右边放「小结」—— 从日期行挪下来，不挤日期胶囊和三个按钮
+        FeishuBar(
+            state = state,
+            onClick = onOpenFeishu,
+            trailing = {
+                // 巡检小结：一段可直接复制到工作群的文字，带"哪个班、什么问题、哪几个没做完"
+                TopBarText(
+                    text = "小结",
+                    onClick = onSummary,
+                    enabled = !state.busy
+                )
+            }
+        )
     }
 }
 
@@ -738,7 +740,11 @@ private fun ListHeader(
  * 未配置时也显示（一行小字，不占地方）：不显示的话，用户永远不知道有这个功能。
  */
 @Composable
-private fun FeishuBar(state: InspectionUiState, onClick: () -> Unit) {
+private fun FeishuBar(
+    state: InspectionUiState,
+    onClick: () -> Unit,
+    trailing: @Composable () -> Unit = {}
+) {
     val scheme = MaterialTheme.colorScheme
     val text = when {
         state.feishuBusy -> state.feishuStage ?: "正在同步…"
@@ -753,27 +759,34 @@ private fun FeishuBar(state: InspectionUiState, onClick: () -> Unit) {
     }
     val emphasis = state.feishuError != null || state.feishuPending > 0
     Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(6.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 2.dp, vertical = 3.dp),
+        Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = if (state.feishuBusy) "◌" else "☁",
-            color = scheme.onPrimary.copy(alpha = 0.75f),
-            fontSize = 11.sp
-        )
-        Spacer(Modifier.width(5.dp))
-        Text(
-            text = text,
-            color = scheme.onPrimary.copy(alpha = if (emphasis) 0.95f else 0.72f),
-            fontSize = 11.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false)
-        )
+        // 飞书状态本身是一条可点的整条区域；右侧 trailing（小结）独立可点
+        Row(
+            Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(6.dp))
+                .clickable(onClick = onClick)
+                .padding(horizontal = 2.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = if (state.feishuBusy) "◌" else "☁",
+                color = scheme.onPrimary.copy(alpha = 0.75f),
+                fontSize = 11.sp
+            )
+            Spacer(Modifier.width(5.dp))
+            Text(
+                text = text,
+                color = scheme.onPrimary.copy(alpha = if (emphasis) 0.95f else 0.72f),
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
+            )
+        }
+        trailing()
     }
 }
 
