@@ -349,6 +349,17 @@ class SchoolPresetsTest {
     }
 
     @Test
+    fun `只取楼栋_楼栋加楼层截到楼栋_手写路线和纯楼层原样保留`() {
+        assertEquals("1号楼", FloorPicker.buildingOnly("1号楼 301", locationPresets))
+        assertEquals("1号楼", FloorPicker.buildingOnly("1号楼", locationPresets))
+        assertEquals("东楼梯", FloorPicker.buildingOnly("东楼梯", locationPresets))
+        assertEquals("3楼", FloorPicker.buildingOnly("3楼", locationPresets))
+        assertEquals("手写路线A", FloorPicker.buildingOnly("手写路线A", locationPresets))
+        assertNull(FloorPicker.buildingOnly(null, locationPresets))
+        assertNull(FloorPicker.buildingOnly("  ", locationPresets))
+    }
+
+    @Test
     fun `楼层绑定的前缀_按分组名也能找到`() {
         assertEquals("HYZ-", FloorPicker.boundPrefix(locationPresets, "1号楼 301"))
         assertEquals("HYZ-", FloorPicker.boundPrefix(locationPresets, "1号楼"))

@@ -384,7 +384,9 @@ fun RoomDetailScreen(
                     ssid = if (state.netRunning) state.wifi.ssid else record?.net?.ssid ?: state.wifi.ssid,
                     expectedSsid = state.ssidOf(room),
                     // 1.20.0：设定好的楼栋 / 楼层（路线分组）也显示在测试卡里（含归档截图）
-                    location = state.groupOf(room),
+                    // 1.30.0：分组信息只到楼栋 —— 「1号楼 3楼」只显示「1号楼」；
+                    // 手写路线 / 纯楼层对不上预设楼栋时原样显示
+                    location = FloorPicker.buildingOnly(state.groupOf(room), state.presets),
                     termAnchor = state.termAnchor,
                     readOnly = !state.isCurrentWeek,
                     onStart = onRunNetTest,

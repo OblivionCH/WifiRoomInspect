@@ -75,8 +75,9 @@ android {
         // 52 = 1.26.0：① 班级列表顶栏重排 —— 版本号挪回学校信息行（校名 ▾）右侧，管理 / 导出 / 状态图统一成同一套小号半透明胶囊（高 28dp / 11sp / 内边距 8dp、无描边），三个并排缩到一行；② 网络测试卡「位置 / …」不再另起一行，跟在 WLAN / SSID 后面同一行（中间留 10dp）；③ 归档截图起点从卡片外框顶边改成「网络测试」标题行顶部（SectionCard 支持 titleModifier 锚点），不再带上方留白 / 上一张卡片尾巴；④ 楼层录入位置加固：学校预设打开即默认选中第一栋楼并自动选中新加楼栋，楼层 / 房间号录入区立刻可见；逐班编辑第三列「楼层 / 分组」加宽、占位文案明确为楼层录入处。
         // 54 = 1.28.0：① 批量填入楼层分组里「楼层」不再是必选项 —— 选了有楼层的楼栋但不点楼层，直接按楼栋名填入（点楼层才细化成「楼栋 楼层」）；② 下方确认按钮加固 —— 新建 ModalInsets.kt （rememberModalSafeInsets：读 Dialog 的系统栏 inset，读到 0 时兜底上 28dp / 下 48dp），逐班编辑的「楼层 / 分组」选择弹窗 GroupPickDialog 从 AlertDialog 改成全屏 Dialog（内容单独滚动、底部「确定」固定 + imePadding 让开键盘），BatchGroupFillDialog / SsidRuleDialog 顶部与底部也改用自算安全边距。
         // 55 = 1.29.0：① 网络测试卡的位置信息去掉「位置 /」前缀，直接显示楼栋 / 楼层；② 截图归档统一走 captureCard()：滚动后等最新 captureFrame 连续两帧稳定再裁，修手动「截图归档」用滚动前旧坐标裁出半张图的问题。
-        versionCode = 55
-        versionName = "1.29.0"
+        // 56 = 1.30.0：网络测试卡的位置 / 分组信息只到楼栋 —— 新增 FloorPicker.buildingOnly（按预设拆出楼栋，「1号楼 3楼」只显示「1号楼」；手写路线 / 纯楼层原样保留），RoomDetailScreen 传 buildingOnly(groupOf(room), presets) 给 NetTestCard。
+        versionCode = 56
+        versionName = "1.30.0"
     }
 
     buildTypes {
