@@ -437,6 +437,7 @@ fun RoomDetailScreen(
             room = room,
             currentSsid = state.ssidOf(room).orEmpty(),
             currentGroup = state.groupOf(room).orEmpty(),
+            autoSsid = state.autoSsidMap[room.id],
             presets = state.presets,
             onSave = { ssid, group ->
                 onSaveRoomMeta(ssid, group)
@@ -1027,6 +1028,8 @@ private fun RoomSsidDialog(
     room: RoomInfo,
     currentSsid: String,
     currentGroup: String,
+    /** 1.36.0：按预设自动推导的 SSID（楼栋前缀-楼层-序号）；推不出为 null。 */
+    autoSsid: String?,
     presets: SchoolPresets,
     onSave: (String, String) -> Unit,
     onDismiss: () -> Unit
@@ -1037,6 +1040,13 @@ private fun RoomSsidDialog(
     val prefixPresets = presets.ssidPrefixes
     val ssidError = if (ssid.isBlank()) null else SsidRules.validate(ssid)
     val groupError = RoomGroups.validate(group)
+    val hint = if (autoSsid != null) {
+        "没手动填时按预设自动推导（楼栋前缀 - 楼层 - 序号）。改成别的就锁定为手动，以手动为准；" +
+            "留空 = 回到自动。"
+    } else {
+        "手动填这个班应该连的 WiFi 名。留空表示清除 —— 清除后进班不会自动连，" +
+            "也不会自动测速，需要手动操作。"
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1044,8 +1054,7 @@ private fun RoomSsidDialog(
         text = {
             Column {
                 Text(
-                    text = "手动填这个班应该连的 WiFi 名。留空表示清除 —— 清除后进班不会自动连，" +
-                        "也不会自动测速，需要手动操作。",
+                    text = hint,
                     style = MaterialTheme.typography.labelSmall,
                     color = scheme.onSurfaceVariant
                 )
@@ -1058,6 +1067,13 @@ private fun RoomSsidDialog(
                     isError = ssidError != null,
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (autoSsid != null) {
+                    Text(
+                        text = "自动推导：$autoSsid",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.primary
+                    )
+                }
                 ssidError?.let {
                     Text(it, color = scheme.error, style = MaterialTheme.typography.labelSmall)
                 }
@@ -1102,7 +1118,12 @@ private fun RoomSsidDialog(
         confirmButton = {
             TextButton(
                 enabled = ssidError == null && groupError == null,
-                onClick = { onSave(ssid.trim(), group.trim()) }
+                onClick = {
+                    val value = ssid.trim()
+                    // 1.36.0：没改成别的（等于自动推导值）→ 不锁成手动；传空 = 删掉手动值，回到自动跟随
+                    val send = if (autoSsid != null && value == autoSsid) "" else value
+                    onSave(send, group.trim())
+                }
             ) { Text("保存") }
         },
         dismissButton = {

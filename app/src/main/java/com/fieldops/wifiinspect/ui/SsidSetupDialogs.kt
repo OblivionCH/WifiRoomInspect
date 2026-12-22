@@ -81,11 +81,16 @@ import java.io.InputStream
  *
  * 1.22.0：逐班编辑里每个班的分组右上方带 ×，点一下直接清掉该班的分组；顶部多了
  * 「批量填入分组」入口（选楼栋 → 在班级网格里点 / 滑动多选未分组的班 → 一次写入）。
+ *
+ * 1.36.0：逐班编辑每行标「自动 / 手动」—— 没手填的班按预设自动推导（[SsidAuto]），
+ * 改过就锁定为手动，清空回自动；导出备份用**生效 SSID**（含自动值）。
  */
 @Composable
 internal fun SsidMapDialog(
     classes: List<RoomInfo>,
     ssidMap: Map<String, String>,
+    /** 自动推导的 SSID（1.36.0）：没手动填的班实时算出来只读展示，手动值优先。 */
+    autoSsidMap: Map<String, String> = emptyMap(),
     groupMap: Map<String, String>,
     /** 学校级预设（1.22.0 起整份传进来：取前缀预设 + 批量填入时选楼栋 / 楼层）。 */
     presets: SchoolPresets = SchoolPresets(),
@@ -99,18 +104,20 @@ internal fun SsidMapDialog(
     val prefixes = presets.ssidPrefixes
     var tab by remember { mutableStateOf(0) }
     val context = LocalContext.current
-    val savedCount = remember(classes, ssidMap) {
-        classes.count { !ssidMap[it.id].isNullOrBlank() }
+    // 1.36.0：生效 SSID = 自动推导值打底 + 手动值覆盖（计数和导出都按生效的来）
+    val effectiveSsids = remember(autoSsidMap, ssidMap) { autoSsidMap + ssidMap }
+    val savedCount = remember(classes, effectiveSsids) {
+        classes.count { !effectiveSsids[it.id].isNullOrBlank() }
     }
     // 1.21.0：导出已保存的 WiFi 对应值（CSV，UTF-8 带 BOM，Excel / WPS 打开不乱码）。
-    // 导的是已落盘的 ssidMap / groupMap，不是逐班编辑里还没点「保存修改」的草稿。
+    // 导的是已落盘的生效 SSID（含自动推导）/ groupMap，不是逐班编辑里还没点「保存修改」的草稿。
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("text/csv")
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         val ok = runCatching {
             context.contentResolver.openOutputStream(uri)?.use { out ->
-                out.write(SsidBackup.toBytes(classes, ssidMap, groupMap))
+                out.write(SsidBackup.toBytes(classes, effectiveSsids, groupMap))
             } ?: error("写不了这个位置")
         }.isSuccess
         val message = if (ok) {
@@ -139,6 +146,7 @@ internal fun SsidMapDialog(
                     EditTable(
                         classes = classes,
                         ssidMap = ssidMap,
+                        autoSsidMap = autoSsidMap,
                         groupMap = groupMap,
                         presets = presets,
                         onOpenBatchFill = onOpenBatchFill,
@@ -175,6 +183,7 @@ internal fun SsidMapDialog(
 private fun EditTable(
     classes: List<RoomInfo>,
     ssidMap: Map<String, String>,
+    autoSsidMap: Map<String, String>,
     groupMap: Map<String, String>,
     presets: SchoolPresets,
     onOpenBatchFill: (() -> Unit)?,
@@ -185,9 +194,10 @@ private fun EditTable(
     val prefixes = presets.ssidPrefixes
     // 草稿只在打开弹窗（或班级清单变化）时按当前值初始化一次：
     // 1.22.0 起「分组 ×」会立刻调 onApply 清掉已保存的分组，不能因此把别的行还没保存的草稿冲掉
+    // 1.36.0：初始值按**生效** SSID（手动 ?: 自动推导），自动值直接填在框里，改掉才算手动
     val ssidDraft = remember(classes) {
         mutableStateMapOf<String, String>().apply {
-            classes.forEach { put(it.id, ssidMap[it.id].orEmpty()) }
+            classes.forEach { put(it.id, (ssidMap[it.id] ?: autoSsidMap[it.id]).orEmpty()) }
         }
     }
     val groupDraft = remember(classes) {
@@ -216,7 +226,9 @@ private fun EditTable(
         Text(
             text = "每行最右列「楼层 / 分组」就是楼层信息录入处：点一下输入框打开选择" +
                 "（先选楼栋 / 路线，再选这栋楼的楼层 / 房间号，也可在弹窗里直接手写）；" +
-                "学校预设里还没设时照样能手写。已填分组时点右侧 × 一键清掉。",
+                "学校预设里还没设时照样能手写。已填分组时点右侧 × 一键清掉。" +
+                "WiFi 名没手填时按预设自动给出（楼栋前缀-楼层-序号，标「自动」）；" +
+                "改过就锁定为「手动」（以手动为准）；清空留白恢复自动。",
             fontSize = 10.sp,
             lineHeight = 14.sp,
             color = scheme.onSurfaceVariant,
@@ -273,6 +285,14 @@ private fun EditTable(
         ) {
             items(items = classes, key = { it.id }) { room ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    val autoValue = autoSsidMap[room.id]
+                    val draftSsid = SsidRules.normalize(ssidDraft[room.id].orEmpty())
+                    // 1.36.0：改过（与自动值不同）→ 手动锁定；空着或等于自动值 → 自动
+                    val ssidTag = when {
+                        draftSsid.isNotEmpty() && draftSsid != autoValue -> "手动"
+                        autoValue != null -> "自动"
+                        else -> null
+                    }
                     Column(Modifier.width(56.dp)) {
                         Text(
                             text = room.labelDisplay,
@@ -295,6 +315,8 @@ private fun EditTable(
                             notice = null
                         },
                         onFocus = { focusRoomId = room.id },
+                        placeholder = autoValue.orEmpty(),
+                        tag = ssidTag,
                         modifier = Modifier.weight(1f)
                     )
                     Spacer(Modifier.width(4.dp))
@@ -354,7 +376,9 @@ private fun EditTable(
         Spacer(Modifier.height(8.dp))
         Button(
             onClick = {
-                val (patch, error) = diffMeta(classes, ssidMap, groupMap, ssidDraft, groupDraft)
+                val (patch, error) = diffMeta(
+                    classes, ssidMap, autoSsidMap, groupMap, ssidDraft, groupDraft
+                )
                 when {
                     error != null -> notice = error
                     patch == null || patch.isEmpty -> notice = "没有改动"
@@ -862,13 +886,20 @@ private fun TabChip(label: String, selected: Boolean, onClick: () -> Unit) {
     )
 }
 
-/** 表格里的小输入框：不用 OutlinedTextField，一行放得下 SSID + 分组两个框。 */
+/**
+ * 表格里的小输入框：不用 OutlinedTextField，一行放得下 SSID + 分组两个框。
+ *
+ * 1.36.0：右侧可带「自动 / 手动」小标（自动 = 按预设推导、没锁死；手动 = 手填过），
+ * 输入框留空时用灰色占位显示自动推导值（留空 = 回到自动）。
+ */
 @Composable
 private fun InlineField(
     value: String,
     onValueChange: (String) -> Unit,
     modifier: Modifier = Modifier,
-    onFocus: () -> Unit = {}
+    onFocus: () -> Unit = {},
+    placeholder: String = "",
+    tag: String? = null
 ) {
     val scheme = MaterialTheme.colorScheme
     BasicTextField(
@@ -883,7 +914,31 @@ private fun InlineField(
             .onFocusChanged { if (it.isFocused) onFocus() }
             .clip(RoundedCornerShape(6.dp))
             .background(scheme.surfaceVariant.copy(alpha = 0.55f))
-            .padding(horizontal = 6.dp, vertical = 8.dp)
+            .padding(horizontal = 6.dp, vertical = 8.dp),
+        decorationBox = { innerTextField ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) {
+                    if (value.isEmpty() && placeholder.isNotEmpty()) {
+                        Text(
+                            text = placeholder,
+                            fontSize = 12.sp,
+                            color = scheme.onSurfaceVariant.copy(alpha = 0.55f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    innerTextField()
+                }
+                if (tag != null) {
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = tag,
+                        fontSize = 9.sp,
+                        color = if (tag == "自动") scheme.primary else scheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
     )
 }
 
@@ -1141,6 +1196,7 @@ private fun GroupPickDialog(
 private fun diffMeta(
     classes: List<RoomInfo>,
     ssidMap: Map<String, String>,
+    autoSsidMap: Map<String, String>,
     groupMap: Map<String, String>,
     ssidDraft: Map<String, String>,
     groupDraft: Map<String, String>
@@ -1154,10 +1210,13 @@ private fun diffMeta(
         if (ssid.isNotEmpty()) {
             SsidRules.validate(ssid)?.let { return null to "${room.fullName}：$it" }
         }
-        val oldSsid = ssidMap[room.id].orEmpty()
-        if (ssid.isEmpty()) {
-            if (oldSsid.isNotEmpty()) clearSsids += room.id
-        } else if (ssid != oldSsid) {
+        val manualOld = ssidMap[room.id].orEmpty()
+        val autoOld = autoSsidMap[room.id].orEmpty()
+        // 1.36.0：草稿留空、或等于自动推导值 → 都不该锁成手动（原本手动锁着的顺手解锁回自动）；
+        // 只有改成别的值才写进手动表（以手动为准，不随分组 / 顺序漂）
+        if (ssid.isEmpty() || ssid == autoOld) {
+            if (manualOld.isNotEmpty()) clearSsids += room.id
+        } else if (ssid != manualOld) {
             setSsids[room.id] = ssid
         }
 

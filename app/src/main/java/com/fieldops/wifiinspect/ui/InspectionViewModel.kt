@@ -45,6 +45,7 @@ import com.fieldops.wifiinspect.data.RoomStatus
 import com.fieldops.wifiinspect.data.SchoolEntry
 import com.fieldops.wifiinspect.data.SchoolStore
 import com.fieldops.wifiinspect.data.ShotRecord
+import com.fieldops.wifiinspect.data.SsidAuto
 import com.fieldops.wifiinspect.data.SsidRules
 import com.fieldops.wifiinspect.data.StatusImageError
 import com.fieldops.wifiinspect.data.StatusReport
@@ -115,11 +116,14 @@ data class InspectionUiState(
      */
     val dayOfRoom: Map<String, String> = emptyMap(),
     /**
-     * 班级 id → 该班应该连的 WiFi 名。
+     * 班级 id → 该班**手动**填的 WiFi 名（1.36.0 起只存手动值）。
      *
      * 1.7.0 起从 `RoomRecord` 提到班级级（见 [RoomMetaStore]）：
      * SSID 是班级的固有属性，跟哪一周、哪一天无关。放在周期记录里，
      * 改成按天落盘后每天都会重写一遍，翻历史周还会读到那一周的旧值。
+     *
+     * 没手动填的班由 [autoSsidMap] 按预设自动推导；显示 / 判定 / 导出一律用
+     * [ssidOf] / [effectiveSsidMap]（手动优先）。
      */
     val ssidMap: Map<String, String> = emptyMap(),
     /**
@@ -233,8 +237,20 @@ data class InspectionUiState(
 
     fun recordOf(room: RoomInfo): RoomRecord? = manifest.rooms[room.id]
 
-    /** 这个班应该连的 WiFi；没记过时为 null。 */
-    fun ssidOf(room: RoomInfo): String? = ssidMap[room.id]
+    /**
+     * 自动推导的 SSID（1.36.0，见 [SsidAuto]）：楼栋绑定前缀 + 楼层数字 + 楼层内序号。
+     *
+     * 只在 [ssidMap] 没有手动值时生效；按班级清单顺序 + 分组 + 预设**实时**算 ——
+     * 改分组 / 改楼栋绑定前缀 / 调班级顺序都自动跟随。`lazy`：copy 出新状态才重算。
+     */
+    val autoSsidMap: Map<String, String> by lazy { SsidAuto.derive(classes, groupMap, presets) }
+
+    /** 生效 SSID 全表：自动值打底、手动值覆盖（导出 / 备份 / 周小结 / 飞书都用它）。 */
+    val effectiveSsidMap: Map<String, String> by lazy { autoSsidMap + ssidMap }
+
+    /** 这个班应该连的 WiFi：手动值优先，没手动填过用自动推导值；都没有为 null。 */
+    fun ssidOf(room: RoomInfo): String? =
+        SsidAuto.effective(ssidMap[room.id], autoSsidMap[room.id])
 
     /** 这个班所在的楼层 / 路线分组；没设过为 null。 */
     fun groupOf(room: RoomInfo): String? = RoomGroups.normalize(groupMap[room.id])
@@ -948,13 +964,16 @@ class InspectionViewModel(
                 // 仍然「只在没记过时写」：万一这次就是在错的班上测的，
                 // 不能把正确值覆盖掉，要改得靠 UI 上的「按当前重记」。
                 //
+                // 1.36.0：按**生效** SSID 判断（手动值 ?: 自动推导值）—— 已经能自动推导的班
+                // 不能再把实测值写成手动锁，否则改分组 / 改前缀就不跟随了。
+                //
                 // 以连接回调里的 SSID 为准 —— 那才是这次测速真正走的链路
                 val observedSsid = wifiConnector.connectedSsid() ?: _state.value.wifi.ssid
                 // 信号强度顺手记下来：测出"慢"的时候，-55dBm 和 -88dBm 是两种完全
                 // 不同的病因（一个查负载、一个查覆盖），事后没有这个数值就只能重跑一趟
                 val observedRssi = _state.value.wifi.rssi
                 val (rememberedSsidMap, snapshot) = withContext(Dispatchers.IO) {
-                    val map = if (observedSsid != null && _state.value.ssidMap[room.id] == null) {
+                    val map = if (observedSsid != null && _state.value.ssidOf(room) == null) {
                         runCatching { roomMeta.setExpectedSsid(room.id, observedSsid) }.getOrNull()
                     } else {
                         null
@@ -1083,7 +1102,8 @@ class InspectionViewModel(
     /**
      * 详情页「手动设置」：保存单个班的 SSID 和楼层 / 路线分组。
      *
-     * 留空表示清除（清除 SSID 后进班不会自动连、也不会自动测速，只能手动点）。
+     * 留空表示清除手动值 —— 1.36.0 起有自动推导值的班会**回到自动**（楼层 / 前缀推导），
+     * 推导不出来的班才是真的没 SSID（进班不会自动连、也不会自动测速，只能手动点）。
      * 和「按当前重记」的区别：那个只能记**当前连着的**，这里可以填表上正确、但现场还没连到的值。
      */
     fun saveRoomMeta(room: RoomInfo, ssidRaw: String, groupRaw: String) {
@@ -1950,7 +1970,7 @@ class InspectionViewModel(
             monday = monday,
             classes = _state.value.classes,
             records = snapshot.manifest.rooms,
-            expectedSsids = _state.value.ssidMap
+            expectedSsids = _state.value.effectiveSsidMap
         )
     }
 

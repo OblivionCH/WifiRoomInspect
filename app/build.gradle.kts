@@ -87,8 +87,13 @@ android {
         //      {p} 楼栋绑定前缀 / {b} 楼栋名 / {f} 楼层名（按各班分组 FloorPicker.parse 拆取值，
         //      手写路线 / 没绑前缀 / 只设楼栋逐行报错不写入）；{idx}/{i} 改按楼层分组重开序号
         //      （单分组场景不变）。SsidTemplate 纯函数 + 5 用例。
-        versionCode = 61
-        versionName = "1.35.0"
+        // 62 = 1.36.0：SSID 按预设自动推导（运行时跟随，手动优先）—— 楼栋绑定前缀 + 楼层数字 +
+        //      楼层内序号（惟勤楼绑 WQin、4楼第4个班 → WQin-4-4），新增 SsidAuto 纯函数；
+        //      InspectionUiState 加 autoSsidMap / effectiveSsidMap，ssidOf 改为手动 ?: 自动；
+        //      逐班编辑每行标「自动 / 手动」（改过才锁手动，清空回自动，diffMeta 同口径）；
+        //      导出 / 周小结 / 飞书 / 批量移入分组判空 / 按规律设 WiFi 对比原值全走生效表。
+        versionCode = 62
+        versionName = "1.36.0"
     }
 
     buildTypes {

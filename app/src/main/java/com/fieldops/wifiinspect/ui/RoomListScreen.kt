@@ -255,7 +255,8 @@ fun RoomListScreen(
                         weekEnd = state.weekEnd,
                         classes = state.classes,
                         manifest = state.manifest,
-                        ssidMap = state.ssidMap
+                        // 1.36.0：含自动推导值（手动优先）
+                        ssidMap = state.effectiveSsidMap
                     )
                 },
                 onOpenCalendar = onOpenCalendar,
@@ -431,7 +432,8 @@ fun RoomListScreen(
             classes = state.classes,
             selected = batchSelected,
             groupMap = state.groupMap,
-            ssidMap = state.ssidMap,
+            // 1.36.0：自动推导出 SSID 的班也算「已有 WiFi」，不再给它们补前缀
+            ssidMap = state.effectiveSsidMap,
             presets = state.presets,
             onApply = onApplyMeta,
             onDismiss = { showBatchGroup = false }
@@ -467,6 +469,7 @@ fun RoomListScreen(
         SsidMapDialog(
             classes = state.classes,
             ssidMap = state.ssidMap,
+            autoSsidMap = state.autoSsidMap,
             groupMap = state.groupMap,
             presets = state.presets,
             schoolName = state.school,
@@ -493,7 +496,8 @@ fun RoomListScreen(
     if (showSsidRule) {
         SsidRuleDialog(
             classes = state.classes,
-            ssidMap = state.ssidMap,
+            // 1.36.0：自动推导值也算现有值 —— 预览里能看出「原 WQin-4-4」被改成了什么
+            ssidMap = state.effectiveSsidMap,
             groupMap = state.groupMap,
             presets = state.presets,
             onApply = onApplyMeta,
