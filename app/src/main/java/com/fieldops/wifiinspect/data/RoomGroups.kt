@@ -37,6 +37,33 @@ object RoomGroups {
         return null
     }
 
+    /**
+     * 「批量填入楼层分组」网格里**还能批量设置的班**（1.32.0）。
+     *
+     * 现场口径：
+     * - 没设置任何分组信息的班 —— 一直显示，可写楼栋名或「楼栋 楼层」；
+     * - 只设置了**选中楼栋**、还没设楼层的班（分组 = 楼栋名）—— 也显示，
+     *   选楼层后写「楼栋 楼层」，就是给这批班**批量补楼层**；
+     * - 已设置「楼栋 楼层」、手写路线（拆不出楼栋）或属于**其它楼栋**的班不显示。
+     *
+     * [building] 为 null（还没选楼栋）时只返回没设置分组的班。
+     * 纯函数；重复 id 只留一个（清单被改出重复 id 时网格 key 不能撞）。
+     */
+    fun batchCandidates(
+        classes: List<RoomInfo>,
+        groupMap: Map<String, String>,
+        building: String?,
+        presets: SchoolPresets
+    ): List<RoomInfo> = classes.filter { c ->
+        val group = normalize(groupMap[c.id]) ?: return@filter true
+        val target = building ?: return@filter false
+        val parsed = FloorPicker.parse(group, presets)
+        val parsedBuilding = parsed.building ?: return@filter false
+        parsed.floor == null &&
+            SchoolPresetRules.normalizeBuilding(parsedBuilding)
+                .equals(SchoolPresetRules.normalizeBuilding(target), ignoreCase = true)
+    }.distinctBy { it.id }
+
     data class Section(val name: String, val rooms: List<RoomInfo>)
 
     /**

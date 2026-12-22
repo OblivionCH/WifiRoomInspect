@@ -32,6 +32,40 @@ class RoomGroupsTest {
     }
 
     @Test
+    fun `批量填入候选_没设置的班加只设了这栋楼没设楼层的班`() {
+        val presets = SchoolPresets(
+            buildings = listOf("1号楼", "2号楼"),
+            floorsByBuilding = mapOf("1号楼" to listOf("3楼", "4楼"))
+        )
+        val classes = listOf(
+            RoomInfo("高一", "2601", "A"),   // 没设置任何分组 → 一直显示
+            RoomInfo("高一", "2602", "B"),   // 只设了 1号楼（没楼层）→ 选 1号楼时显示
+            RoomInfo("高二", "2501", "C"),   // 已设「1号楼 3楼」→ 不显示
+            RoomInfo("高二", "2502", "D"),   // 设的是 2号楼 → 选 1号楼时不显示
+            RoomInfo("高三", "2401", "E")    // 手写路线，拆不出楼栋 → 不显示
+        )
+        val groupMap = mapOf(
+            "B" to "1号楼",
+            "C" to "1号楼 3楼",
+            "D" to "2号楼",
+            "E" to "东楼梯"
+        )
+        // 还没选楼栋：只列没设置的班
+        assertEquals(listOf("A"), RoomGroups.batchCandidates(classes, groupMap, null, presets).map { it.id })
+        // 选了 1号楼：没设置的 + 只设了 1号楼没设楼层的
+        assertEquals(listOf("A", "B"), RoomGroups.batchCandidates(classes, groupMap, "1号楼", presets).map { it.id })
+        // 选了 2号楼：没设置的 + 只设了 2号楼没设楼层的（B 属于 1号楼，不出现）
+        assertEquals(listOf("A", "D"), RoomGroups.batchCandidates(classes, groupMap, "2号楼", presets).map { it.id })
+    }
+
+    @Test
+    fun `批量填入候选_重复id只留一个`() {
+        val presets = SchoolPresets(buildings = listOf("1号楼"))
+        val classes = listOf(RoomInfo("高一", "1班", "X"), RoomInfo("高一", "1班", "X"))
+        assertEquals(1, RoomGroups.batchCandidates(classes, emptyMap(), "1号楼", presets).size)
+    }
+
+    @Test
     fun `分节按名字里的数字自然排_未分组永远最后`() {
         val groups = mapOf(
             "G1-01" to "10楼",

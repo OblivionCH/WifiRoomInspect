@@ -108,10 +108,6 @@ internal fun BatchGroupFillDialog(
     onDismiss: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
-    val unassigned = remember(classes, groupMap) {
-        // 按 id 去重：网格 key 必须唯一（清单被改出重复 id 时也不让列表崩）
-        classes.filter { RoomGroups.normalize(groupMap[it.id]) == null }.distinctBy { it.id }
-    }
     // 楼栋显示顺序：拖动后先用本地顺序立刻重排，落盘成功后 presets.buildings 变化再对齐
     var buildingOrder by remember(presets.buildings) { mutableStateOf(presets.buildings) }
     var building by remember { mutableStateOf<String?>(null) }
@@ -125,6 +121,12 @@ internal fun BatchGroupFillDialog(
     // 点了楼层才细化成「楼栋 楼层」。
     val group = building?.let { b ->
         floor?.let { FloorPicker.compose(b, it) } ?: FloorPicker.compose(b, null)
+    }
+    // 1.32.0：格子列「还能批量设置的班」—— 没设置任何分组的班 + 只设了**这栋楼**、
+    // 还没设楼层的班（选楼层后给这批班批量补成「楼栋 楼层」）；
+    // 已设「楼栋 楼层」、手写路线或属于其它楼栋的不显示。筛选规则在 RoomGroups.batchCandidates。
+    val candidates = remember(classes, groupMap, building, presets) {
+        RoomGroups.batchCandidates(classes, groupMap, building, presets)
     }
     val insets = rememberModalSafeInsets()
     // 1.24.0：没选楼栋时格子不接管手势 → 滑动只滚列表；选了楼栋才进入「选班模式」
@@ -251,7 +253,7 @@ internal fun BatchGroupFillDialog(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "① 选楼栋（长按可拖动排序）→ ② 选楼层（可不选）→ ③ 点格子选班 / 长按划过连续选",
+                            text = "① 选楼栋（长按可拖动排序）→ ② 选楼层（可不选）→ ③ 点格子选班（列没设置的班和只设了这栋楼没设楼层的班）",
                             fontSize = 10.sp,
                             color = scheme.onSurfaceVariant
                         )
@@ -307,10 +309,20 @@ internal fun BatchGroupFillDialog(
                             )
                         }
                     }
+                    if (building != null && floors.isEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "「$building」还没在学校预设里配楼层 / 房间号 —— 现在只能按楼栋名「$building」填入；" +
+                                "要批量补楼层，先到学校列表「管理 → 预设」里给这栋楼加楼层，或到「逐班编辑」里手写。",
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                            color = scheme.onSurfaceVariant
+                        )
+                    }
                     if (building != null && floors.isNotEmpty()) {
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            text = "② 选楼层 / 房间号（「$building」）",
+                            text = "② 选楼层 / 房间号（「$building」，可不选：不选 = 只按楼栋名填）",
                             fontSize = 11.sp,
                             color = scheme.onSurfaceVariant
                         )
@@ -351,17 +363,17 @@ internal fun BatchGroupFillDialog(
                 ) {
                     Text(
                         text = if (!selectEnabled) {
-                            "还没分组的班 ${unassigned.size} 个 · 先选楼栋再选班"
+                            "可批量设置的班 ${candidates.size} 个（没设置的 + 只设了该楼栋没设楼层的）· 先选楼栋再选班"
                         } else {
-                            "还没分组的班 ${unassigned.size} 个 · 已选 ${selected.size} 个"
+                            "可批量设置的班 ${candidates.size} 个 · 已选 ${selected.size} 个"
                         },
                         fontSize = 11.sp,
                         color = scheme.onSurfaceVariant,
                         modifier = Modifier.weight(1f)
                     )
                     TextButton(
-                        onClick = { selected = unassigned.map { it.id }.toSet() },
-                        enabled = unassigned.isNotEmpty(),
+                        onClick = { selected = candidates.map { it.id }.toSet() },
+                        enabled = candidates.isNotEmpty(),
                         contentPadding = PaddingValues(horizontal = 6.dp)
                     ) { Text("全选", fontSize = 12.sp) }
                     TextButton(
@@ -380,14 +392,19 @@ internal fun BatchGroupFillDialog(
                 }
                 Spacer(Modifier.height(4.dp))
 
-                if (unassigned.isEmpty()) {
+                if (candidates.isEmpty()) {
                     Box(
                         Modifier.fillMaxWidth().weight(1f),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "所有班都已经有楼层 / 路线分组了。\n要改某个班的分组：" +
-                                "到「逐班编辑」里改，或点它分组输入框旁的 × 清掉后再回来批量选。",
+                            text = if (building == null) {
+                                "所有班都已经有楼层 / 路线分组了。\n要改某个班的分组：" +
+                                    "到「逐班编辑」里改，或点它分组输入框旁的 × 清掉后再回来批量选。"
+                            } else {
+                                "「$building」下能批量设置的班都设置好了（没分组的班和只设了楼栋没设楼层的班都不剩）。\n" +
+                                    "要改某个班的分组：到「逐班编辑」里改，或点它分组输入框旁的 × 清掉后再回来批量选。"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = scheme.onSurfaceVariant
                         )
@@ -478,10 +495,12 @@ internal fun BatchGroupFillDialog(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                             contentPadding = PaddingValues(bottom = 8.dp)
                         ) {
-                            items(items = unassigned, key = { it.id }) { room ->
+                            items(items = candidates, key = { it.id }) { room ->
                                 BatchPickTile(
                                     room = room,
                                     selected = room.id in selected,
+                                    // 1.32.0：只设了楼栋没设楼层的班，把现有分组亮出来，一眼看出它是来补楼层的
+                                    currentGroup = RoomGroups.normalize(groupMap[room.id]),
                                     onBounds = { id, rect ->
                                         if (rect == null) tileBounds.remove(id) else tileBounds[id] = rect
                                     }
@@ -502,7 +521,7 @@ internal fun BatchGroupFillDialog(
                         enabled = group != null && selected.isNotEmpty(),
                         onClick = {
                             val target = group ?: return@Button
-                            val targets = selected.filter { id -> unassigned.any { it.id == id } }
+                            val targets = selected.filter { id -> candidates.any { it.id == id } }
                             if (targets.isEmpty()) return@Button
                             onApply(
                                 RoomMetaPatch(setGroups = targets.associateWith { target }),
@@ -650,6 +669,8 @@ private fun BuildingChip(
 private fun BatchPickTile(
     room: RoomInfo,
     selected: Boolean,
+    /** 1.32.0：该班已有的分组（只设了楼栋没设楼层的班不为 null），显示在年级旁 */
+    currentGroup: String?,
     onBounds: (String, Rect?) -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -683,7 +704,7 @@ private fun BatchPickTile(
             overflow = TextOverflow.Ellipsis
         )
         Text(
-            text = room.grade,
+            text = if (currentGroup != null) "${room.grade} · $currentGroup" else room.grade,
             fontSize = 9.sp,
             color = if (selected) {
                 scheme.onPrimaryContainer.copy(alpha = 0.85f)
