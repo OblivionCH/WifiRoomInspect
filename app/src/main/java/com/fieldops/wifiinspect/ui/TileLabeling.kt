@@ -24,6 +24,15 @@ internal object TileLabeling {
     fun isDone(record: RoomRecord?): Boolean = record?.done == true
 
     /**
+     * 班级卡片上的「楼栋 / 楼层」小字（1.34.0）。
+     *
+     * 值就是楼层分组的原值（`groupOf` 已 normalize）：「1号楼 2层」或手写路线。
+     * 没设置 / 空白返回 null —— 卡片上那一行整个不渲染，布局回到原来的两行。
+     */
+    fun groupBadgeOf(group: String?): String? =
+        group?.trim()?.takeIf { it.isNotEmpty() }
+
+    /**
      * 结论。规则在 [RoomVerdicts.of]，这里只是补上界面需要的空值保护。
      *
      * 1.20.0 起不传"现在连着谁"：串网只认测速当时落盘的实测 SSID ——

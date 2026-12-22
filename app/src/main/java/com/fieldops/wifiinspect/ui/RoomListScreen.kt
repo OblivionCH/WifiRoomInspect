@@ -932,6 +932,7 @@ private fun ClassGrid(
                         room = room,
                         record = state.manifest.rooms[room.id],
                         expectedSsid = state.ssidOf(room),
+                        group = state.groupOf(room),
                         currentSsid = state.wifi.ssid,
                         manageMode = manageMode,
                         selected = room.id in selectedIds,
@@ -968,6 +969,7 @@ private fun ClassGrid(
                         room = room,
                         record = state.manifest.rooms[room.id],
                         expectedSsid = state.ssidOf(room),
+                        group = state.groupOf(room),
                         currentSsid = state.wifi.ssid,
                         manageMode = manageMode,
                         selected = room.id in selectedIds,
@@ -1679,6 +1681,8 @@ private fun ClassTile(
     room: RoomInfo,
     record: RoomRecord?,
     expectedSsid: String?,
+    /** 已设置的楼栋 / 楼层分组（1.34.0）；没设置传 null，卡片不显示这一行。 */
+    group: String?,
     currentSsid: String?,
     manageMode: Boolean,
     /** 管理模式下是否被多选（1.20.0）。 */
@@ -1711,6 +1715,9 @@ private fun ClassTile(
     // 1.20.0：判定只认测速时落盘的 SSID，不再拿当前连接去指控"串网"
     val verdict = TileLabeling.verdict(record, expectedSsid)
 
+    // 1.34.0：卡片上显示已设置的楼栋 / 楼层（手写路线同值）；没设置就不显示
+    val groupBadge = TileLabeling.groupBadgeOf(group)
+
     // 配色和状态图共用一份（TileLabeling.kt），改配色不会只改一处
     val colors = tileColors(verdict)
     // 1.19.0：状态变了颜色 180ms 过渡，让人明确看到「测完归档，格子变绿」；
@@ -1739,7 +1746,9 @@ private fun ClassTile(
             .fillMaxWidth()
             // 68 → 51dp（缩 1/4）：一行四个的长条本来就偏厚，三行年级 × 四列
             // 铺下来一屏装不下，得滑。压扁后三行年级基本能一屏看完
-            .height(51.dp)
+            // 1.34.0：班名下加一行「楼栋 / 楼层」小字，51 → 62dp —— 多一行位置
+            // 信息比一屏多看两行班更值（没设分组的班不渲染这一行，仍居中两行）
+            .height(62.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(container)
             // 管理模式多选：选中格用加粗主色描边 + 左上角 ✓ 标出（格子上原本的八档底色照旧）
@@ -1790,7 +1799,7 @@ private fun ClassTile(
             }
     ) {
         Column(
-            Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 4.dp),
+            Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 3.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -1803,7 +1812,22 @@ private fun ClassTile(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Spacer(Modifier.height(2.dp))
+            if (groupBadge != null) {
+                // 1.34.0：已设置的楼栋 / 楼层显示在班名下面一行；没设置就不渲染，
+                // 保持原来的两行布局（班名 + SSID / 状态）
+                Text(
+                    text = groupBadge,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = contentColor.copy(alpha = 0.72f),
+                    fontSize = 9.sp,
+                    lineHeight = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(2.dp))
+            } else {
+                Spacer(Modifier.height(2.dp))
+            }
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.labelSmall,

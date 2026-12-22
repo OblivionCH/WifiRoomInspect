@@ -81,6 +81,24 @@ class TileLabelingTest {
         assertFalse(TileLabeling.highlight(RoomVerdict.SLOW, "AP-G1-01", "AP-G1-01"))
     }
 
+    // ---------------------------------------------------------------- 位置小字（1.34.0）
+
+    @Test
+    fun `班级卡片位置小字_设置过就原样显示`() {
+        // 值就是楼层分组的原值：预设拼的「楼栋 楼层」和手写路线都一样显示
+        assertEquals("1号楼 2层", TileLabeling.groupBadgeOf("1号楼 2层"))
+        assertEquals("实验楼路线", TileLabeling.groupBadgeOf("实验楼路线"))
+    }
+
+    @Test
+    fun `班级卡片位置小字_没设置或空白返回null`() {
+        // 没设分组的班不渲染这一行 —— null 让 UI 的 if 分支整个跳过，
+        // 不能返回空串，否则会留一个占高度的空 Text
+        assertEquals(null, TileLabeling.groupBadgeOf(null))
+        assertEquals(null, TileLabeling.groupBadgeOf(""))
+        assertEquals(null, TileLabeling.groupBadgeOf("   "))
+    }
+
     private fun subtitle(ssid: String?, verdict: RoomVerdict, statusText: String): String =
         TileLabeling.subtitleOf(expectedSsid = ssid, verdict = verdict, statusText = statusText)
 }
