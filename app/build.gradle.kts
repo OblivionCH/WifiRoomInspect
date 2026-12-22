@@ -78,8 +78,9 @@ android {
         // 56 = 1.30.0：网络测试卡的位置 / 分组信息只到楼栋 —— 新增 FloorPicker.buildingOnly（按预设拆出楼栋，「1号楼 3楼」只显示「1号楼」；手写路线 / 纯楼层原样保留），RoomDetailScreen 传 buildingOnly(groupOf(room), presets) 给 NetTestCard。
         // 57 = 1.31.0：① 网络测试卡的位置回退为完整分组值（与网络连接卡「楼层分组」同一值，撤销 1.30.0 的 buildingOnly）；② 修「截图归档把归档前的结论印进图里」—— RoomVerdicts.of 新增 archivingShot 参数，截图期间结论按归档完成后的值算（已测未归档→正常、未测→已归档未测），串网/网络差/无信号不因此洗白。
         // 58 = 1.32.0：批量填入楼栋分组的网格改成「可批量设置的班」筛选 —— 没设置分组的班 + 只设了选中楼栋、还没设楼层的班（RoomGroups.batchCandidates 纯函数 + 2 用例），选楼层后即可给已设楼栋的班批量补「楼栋 楼层」；格子上亮出现有分组，楼栋没配楼层时给出引导提示。
-        versionCode = 58
-        versionName = "1.32.0"
+        // 59 = 1.33.0：批量填入分组支持批量修正 —— 网格改列「属于选中楼栋的全部班」（含已设楼层的，RoomGroups.batchCandidates 加 showAll 参数），新增「显示全部班」开关（楼栋设错时看到所有班并改派到正确楼栋）；已是写入值的格子标绿且不进全选，按钮区分「填入 / 覆盖写入（N 个会改动原分组）」。
+        versionCode = 59
+        versionName = "1.33.0"
     }
 
     buildTypes {

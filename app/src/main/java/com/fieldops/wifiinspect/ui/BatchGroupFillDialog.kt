@@ -122,15 +122,36 @@ internal fun BatchGroupFillDialog(
     val group = building?.let { b ->
         floor?.let { FloorPicker.compose(b, it) } ?: FloorPicker.compose(b, null)
     }
-    // 1.32.0：格子列「还能批量设置的班」—— 没设置任何分组的班 + 只设了**这栋楼**、
-    // 还没设楼层的班（选楼层后给这批班批量补成「楼栋 楼层」）；
-    // 已设「楼栋 楼层」、手写路线或属于其它楼栋的不显示。筛选规则在 RoomGroups.batchCandidates。
-    val candidates = remember(classes, groupMap, building, presets) {
-        RoomGroups.batchCandidates(classes, groupMap, building, presets)
+    // 1.32.0 / 1.33.0：格子列「属于选中楼栋的全部班」—— 没设置任何分组的班 +
+    // 属于这栋楼的班（楼栋名或「楼栋 楼层」都算，楼层设没设都显示，选楼层后批量补 / 改楼层）；
+    // 「显示全部班」开关打开时列出所有班 —— 楼栋设错时把班改派到正确楼栋（写入会覆盖）。
+    // 筛选规则在 RoomGroups.batchCandidates。
+    var showAll by remember { mutableStateOf(false) }
+    val candidates = remember(classes, groupMap, building, presets, showAll) {
+        RoomGroups.batchCandidates(classes, groupMap, building, presets, showAll)
     }
     val insets = rememberModalSafeInsets()
     // 1.24.0：没选楼栋时格子不接管手势 → 滑动只滚列表；选了楼栋才进入「选班模式」
     val selectEnabled = building != null
+
+    // 1.33.0：现有分组已经等于写入值的格子（「已是该值」）—— 标绿且不进「全选」，防误覆盖
+    val unchangedIds = remember(candidates, group, groupMap) {
+        val target = group
+        if (target == null) {
+            emptySet()
+        } else {
+            candidates.filter { c -> RoomGroups.normalize(groupMap[c.id]) == target }.map { it.id }.toSet()
+        }
+    }
+    // 已选的班里有多少个会改动原有分组（写入是覆盖式的，按钮上要说明白）
+    val overwriteCount = if (group == null) {
+        0
+    } else {
+        selected.count { id ->
+            val existing = RoomGroups.normalize(groupMap[id])
+            existing != null && existing != group
+        }
+    }
 
     // 和班级列表管理模式同一套滑动多选：记每格的根坐标，同一次手势每格只切一次
     val tileBounds = remember { HashMap<String, Rect>() }
@@ -253,7 +274,7 @@ internal fun BatchGroupFillDialog(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "① 选楼栋（长按可拖动排序）→ ② 选楼层（可不选）→ ③ 点格子选班（列没设置的班和只设了这栋楼没设楼层的班）",
+                            text = "① 选楼栋（长按可拖动排序）→ ② 选楼层（可不选）→ ③ 点格子选班（这栋楼的班 + 没设置的班；楼栋设错点「显示全部班」改派）",
                             fontSize = 10.sp,
                             color = scheme.onSurfaceVariant
                         )
@@ -362,18 +383,18 @@ internal fun BatchGroupFillDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = if (!selectEnabled) {
-                            "可批量设置的班 ${candidates.size} 个（没设置的 + 只设了该楼栋没设楼层的）· 先选楼栋再选班"
-                        } else {
-                            "可批量设置的班 ${candidates.size} 个 · 已选 ${selected.size} 个"
+                        text = when {
+                            showAll -> "全部班 ${candidates.size} 个（每格亮出现有分组）· 选好楼栋 / 楼层后点选要改派的班"
+                            !selectEnabled -> "还没设置分组的班 ${candidates.size} 个 · 先选楼栋再选班"
+                            else -> "「$building」的班 ${candidates.size} 个（含没设置的）· 已选 ${selected.size} 个"
                         },
                         fontSize = 11.sp,
                         color = scheme.onSurfaceVariant,
                         modifier = Modifier.weight(1f)
                     )
                     TextButton(
-                        onClick = { selected = candidates.map { it.id }.toSet() },
-                        enabled = candidates.isNotEmpty(),
+                        onClick = { selected = candidates.filter { it.id !in unchangedIds }.map { it.id }.toSet() },
+                        enabled = candidates.size > unchangedIds.size,
                         contentPadding = PaddingValues(horizontal = 6.dp)
                     ) { Text("全选", fontSize = 12.sp) }
                     TextButton(
@@ -390,6 +411,22 @@ internal fun BatchGroupFillDialog(
                         color = scheme.primary
                     )
                 }
+                // 1.33.0：「显示全部班」开关 —— 筛选和写入目标解耦，楼栋设错时能看到
+                // 挂在别的楼栋下的班并改派到正确楼栋（写入覆盖现有分组）
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    PickChip(
+                        label = if (showAll) "正在显示全部班 · 点这收起" else "显示全部班（楼栋设错时改派用）",
+                        selected = showAll,
+                        onClick = {
+                            showAll = !showAll
+                            selected = emptySet()
+                            notice = null
+                        }
+                    )
+                }
                 Spacer(Modifier.height(4.dp))
 
                 if (candidates.isEmpty()) {
@@ -398,12 +435,14 @@ internal fun BatchGroupFillDialog(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = if (building == null) {
-                                "所有班都已经有楼层 / 路线分组了。\n要改某个班的分组：" +
-                                    "到「逐班编辑」里改，或点它分组输入框旁的 × 清掉后再回来批量选。"
-                            } else {
-                                "「$building」下能批量设置的班都设置好了（没分组的班和只设了楼栋没设楼层的班都不剩）。\n" +
-                                    "要改某个班的分组：到「逐班编辑」里改，或点它分组输入框旁的 × 清掉后再回来批量选。"
+                            text = when {
+                                showAll -> "班级清单是空的 —— 先到班级管理里加班。"
+                                building == null ->
+                                    "所有班都已经有楼层 / 路线分组了。\n要改某个班的分组：选中楼栋后批量覆盖，" +
+                                        "或到「逐班编辑」里改，或点它分组输入框旁的 × 清掉后再回来批量选。"
+                                else ->
+                                    "「$building」下没有可设置的班（属于其它楼栋 / 手写路线的班不在格子里）。\n" +
+                                        "楼栋设错了？点上面「显示全部班」找到它们改派到正确的楼栋。"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = scheme.onSurfaceVariant
@@ -499,8 +538,10 @@ internal fun BatchGroupFillDialog(
                                 BatchPickTile(
                                     room = room,
                                     selected = room.id in selected,
-                                    // 1.32.0：只设了楼栋没设楼层的班，把现有分组亮出来，一眼看出它是来补楼层的
+                                    // 1.32.0：亮出现有分组，一眼看出这个班现在的归属
                                     currentGroup = RoomGroups.normalize(groupMap[room.id]),
+                                    // 1.33.0：现有分组已等于写入值 —— 标绿防误覆盖
+                                    matchesTarget = room.id in unchangedIds,
                                     onBounds = { id, rect ->
                                         if (rect == null) tileBounds.remove(id) else tileBounds[id] = rect
                                     }
@@ -536,6 +577,8 @@ internal fun BatchGroupFillDialog(
                             text = when {
                                 group == null -> "先选楼栋 / 路线"
                                 selected.isEmpty() -> "点格子选择，长按后可划过连续选"
+                                overwriteCount > 0 ->
+                                    "覆盖写入 ${selected.size} 个班（${overwriteCount} 个会改动原分组）→「$group」"
                                 else -> "给选中的 ${selected.size} 个班填入「$group」"
                             },
                             fontSize = 13.sp
@@ -669,8 +712,10 @@ private fun BuildingChip(
 private fun BatchPickTile(
     room: RoomInfo,
     selected: Boolean,
-    /** 1.32.0：该班已有的分组（只设了楼栋没设楼层的班不为 null），显示在年级旁 */
+    /** 1.32.0：该班已有的分组（设过分组的班不为 null），显示在年级旁 */
     currentGroup: String?,
+    /** 1.33.0：现有分组已等于本次写入值 —— 标绿提示「已是该值」，防误覆盖 */
+    matchesTarget: Boolean,
     onBounds: (String, Rect?) -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -683,10 +728,20 @@ private fun BatchPickTile(
             .fillMaxWidth()
             .height(52.dp)
             .clip(RoundedCornerShape(8.dp))
-            .background(if (selected) scheme.primaryContainer else scheme.surfaceVariant)
+            .background(
+                when {
+                    selected -> scheme.primaryContainer
+                    matchesTarget -> scheme.tertiaryContainer
+                    else -> scheme.surfaceVariant
+                }
+            )
             .border(
                 width = 1.5.dp,
-                color = if (selected) scheme.primary else Color.Transparent,
+                color = when {
+                    selected -> scheme.primary
+                    matchesTarget -> scheme.tertiary
+                    else -> Color.Transparent
+                },
                 shape = RoundedCornerShape(8.dp)
             )
             .onGloballyPositioned { layout ->
@@ -699,17 +754,21 @@ private fun BatchPickTile(
             text = room.labelDisplay,
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
-            color = if (selected) scheme.onPrimaryContainer else scheme.onSurface,
+            color = when {
+                selected -> scheme.onPrimaryContainer
+                matchesTarget -> scheme.onTertiaryContainer
+                else -> scheme.onSurface
+            },
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
         Text(
             text = if (currentGroup != null) "${room.grade} · $currentGroup" else room.grade,
             fontSize = 9.sp,
-            color = if (selected) {
-                scheme.onPrimaryContainer.copy(alpha = 0.85f)
-            } else {
-                scheme.onSurfaceVariant
+            color = when {
+                selected -> scheme.onPrimaryContainer.copy(alpha = 0.85f)
+                matchesTarget -> scheme.onTertiaryContainer.copy(alpha = 0.85f)
+                else -> scheme.onSurfaceVariant
             },
             maxLines = 1,
             overflow = TextOverflow.Ellipsis

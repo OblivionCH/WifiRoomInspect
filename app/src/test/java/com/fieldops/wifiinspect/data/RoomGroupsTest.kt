@@ -32,7 +32,7 @@ class RoomGroupsTest {
     }
 
     @Test
-    fun `批量填入候选_没设置的班加只设了这栋楼没设楼层的班`() {
+    fun `批量填入候选_属于这栋楼的班都显示_含已设楼层的`() {
         val presets = SchoolPresets(
             buildings = listOf("1号楼", "2号楼"),
             floorsByBuilding = mapOf("1号楼" to listOf("3楼", "4楼"))
@@ -40,7 +40,7 @@ class RoomGroupsTest {
         val classes = listOf(
             RoomInfo("高一", "2601", "A"),   // 没设置任何分组 → 一直显示
             RoomInfo("高一", "2602", "B"),   // 只设了 1号楼（没楼层）→ 选 1号楼时显示
-            RoomInfo("高二", "2501", "C"),   // 已设「1号楼 3楼」→ 不显示
+            RoomInfo("高二", "2501", "C"),   // 已设「1号楼 3楼」→ 也属于 1号楼，1.33.0 起显示（批量改楼层）
             RoomInfo("高二", "2502", "D"),   // 设的是 2号楼 → 选 1号楼时不显示
             RoomInfo("高三", "2401", "E")    // 手写路线，拆不出楼栋 → 不显示
         )
@@ -52,10 +52,33 @@ class RoomGroupsTest {
         )
         // 还没选楼栋：只列没设置的班
         assertEquals(listOf("A"), RoomGroups.batchCandidates(classes, groupMap, null, presets).map { it.id })
-        // 选了 1号楼：没设置的 + 只设了 1号楼没设楼层的
-        assertEquals(listOf("A", "B"), RoomGroups.batchCandidates(classes, groupMap, "1号楼", presets).map { it.id })
-        // 选了 2号楼：没设置的 + 只设了 2号楼没设楼层的（B 属于 1号楼，不出现）
+        // 选了 1号楼：没设置的 + 属于 1号楼的（含已设楼层的 C）
+        assertEquals(listOf("A", "B", "C"), RoomGroups.batchCandidates(classes, groupMap, "1号楼", presets).map { it.id })
+        // 选了 2号楼：没设置的 + 属于 2号楼的（B / C 属于 1号楼，不出现）
         assertEquals(listOf("A", "D"), RoomGroups.batchCandidates(classes, groupMap, "2号楼", presets).map { it.id })
+    }
+
+    @Test
+    fun `批量填入候选_显示全部班开关列出所有班`() {
+        val presets = SchoolPresets(
+            buildings = listOf("1号楼", "2号楼"),
+            floorsByBuilding = mapOf("1号楼" to listOf("3楼"))
+        )
+        val classes = listOf(
+            RoomInfo("高一", "2601", "A"),
+            RoomInfo("高一", "2602", "B"),
+            RoomInfo("高二", "2501", "C"),
+            RoomInfo("高三", "2401", "E"),
+            RoomInfo("高三", "2401", "E")    // 重复 id 只留一个
+        )
+        val groupMap = mapOf("B" to "1号楼", "C" to "1号楼 3楼", "E" to "东楼梯")
+        // showAll：全部班都显示（含 2号楼没设的、手写路线的），重复 id 去重
+        assertEquals(
+            listOf("A", "B", "C", "E"),
+            RoomGroups.batchCandidates(classes, groupMap, null, presets, showAll = true).map { it.id }
+        )
+        // 关掉开关回到默认口径：没选楼栋只列没设置的
+        assertEquals(listOf("A"), RoomGroups.batchCandidates(classes, groupMap, null, presets).map { it.id })
     }
 
     @Test
