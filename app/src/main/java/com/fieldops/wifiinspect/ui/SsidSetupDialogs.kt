@@ -567,21 +567,25 @@ internal fun SsidRuleDialog(
             .getOrElse { emptyList() }
     }
     var selected by remember(groups) { mutableStateOf(groups.firstOrNull().orEmpty()) }
+    // 1.35.0：「全部楼层分组」一次生成 —— 设了分组的班跨楼栋一起套模板，
+    // 前缀 / 楼栋 / 楼层由占位符 {p}/{b}/{f} 按各班自己的楼栋取值，序号按楼层重开
+    var selectedAll by remember(groups) { mutableStateOf(false) }
     var template by remember(groups, presets) {
         mutableStateOf(
             runCatching { prefillTemplate(presets, groups.firstOrNull()) }.getOrDefault("")
         )
     }
-    val rooms = remember(classes, groupMap, selected) {
-        if (selected.isEmpty()) {
-            emptyList()
-        } else {
-            classes.filter { RoomGroups.normalize(groupMap[it.id]) == selected }
+    val rooms = remember(classes, groupMap, selected, selectedAll) {
+        when {
+            selectedAll -> classes.distinctBy { it.id }
+                .filter { !RoomGroups.normalize(groupMap[it.id]).isNullOrEmpty() }
+            selected.isEmpty() -> emptyList()
+            else -> classes.filter { RoomGroups.normalize(groupMap[it.id]) == selected }
         }
     }
-    val plan = remember(template, rooms, groupMap) {
+    val plan = remember(template, rooms, groupMap, presets) {
         runCatching {
-            val p = SsidTemplate.plan(template, rooms) { groupMap[it.id] }
+            val p = SsidTemplate.plan(template, rooms, presets) { groupMap[it.id] }
             // LazyColumn 的 key 必须唯一：清单就算被改出重复 id，也不让预览列表崩
             p.copy(rows = p.rows.distinctBy { it.room.id })
         }.getOrElse { SsidTemplate.Plan("生成预览出错，请换个模板再试", emptyList()) }
@@ -617,7 +621,7 @@ internal fun SsidRuleDialog(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "① 选分组 → ② 填命名规律 → ③ 核对预览后写入",
+                            text = "① 选分组（或全部楼层分组）→ ② 填命名规律 → ③ 核对预览后写入",
                             fontSize = 10.sp,
                             color = scheme.onSurfaceVariant
                         )
@@ -653,14 +657,31 @@ internal fun SsidRuleDialog(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
+                                    // 1.35.0：全部楼层分组 —— 跨楼栋一次生成；模板空着就按
+                                    // 「前缀+楼层+序号」打底（有楼栋绑前缀用 {p}，没有就用 {f}）
+                                    TabChip(
+                                        label = "全部楼层分组",
+                                        selected = selectedAll,
+                                        onClick = {
+                                            selectedAll = true
+                                            if (template.isBlank()) {
+                                                val hasBound = groups.any { g ->
+                                                    runCatching { FloorPicker.boundPrefix(presets, g) }
+                                                        .getOrNull() != null
+                                                }
+                                                template = if (hasBound) "{p}{f}-{idx}" else "{f}-{idx}"
+                                            }
+                                        }
+                                    )
                                     groups.forEach { group ->
                                         val bound = runCatching {
                                             FloorPicker.boundPrefix(presets, group)
                                         }.getOrNull()
                                         TabChip(
                                             label = if (bound != null) "$group · $bound" else group,
-                                            selected = group == selected,
+                                            selected = !selectedAll && group == selected,
                                             onClick = {
+                                                selectedAll = false
                                                 selected = group
                                                 // 1.20.0：这个分组绑了楼层前缀、模板还空着 → 顺手打底
                                                 if (template.isBlank() && bound != null) {
@@ -704,8 +725,9 @@ internal fun SsidRuleDialog(
                                 }
                                 Spacer(Modifier.height(4.dp))
                                 Text(
-                                    text = "{floor} 分组名 · {code} 班号 · {no} 两位班序号 · {n} 班序号 · " +
-                                        "{idx} 组内两位序号 · {i} 组内序号",
+                                    text = "{floor} 分组名 · {b} 楼栋名 · {f} 楼层名 · {p} 楼栋绑定前缀 · " +
+                                        "{code} 班号 · {no} 两位班序号 · {n} 班序号 · " +
+                                        "{idx} 楼层内两位序号 · {i} 楼层内序号",
                                     fontSize = 10.sp,
                                     lineHeight = 14.sp,
                                     color = scheme.onSurfaceVariant
@@ -719,7 +741,11 @@ internal fun SsidRuleDialog(
                         item(key = "summary") {
                             Text(
                                 text = buildString {
-                                    append("「$selected」共 ${rooms.size} 个班")
+                                    if (selectedAll) {
+                                        append("全部楼层分组共 ${rooms.size} 个班（没设分组的班不参与）")
+                                    } else {
+                                        append("「$selected」共 ${rooms.size} 个班")
+                                    }
                                     if (plan.hasWork) append("，将写入 ${plan.validRows.size} 个")
                                 },
                                 fontSize = 11.sp,
@@ -792,9 +818,10 @@ internal fun SsidRuleDialog(
                             val patch = RoomMetaPatch(
                                 setSsids = plan.validRows.associate { it.room.id to it.ssid.orEmpty() }
                             )
+                            val scope = if (selectedAll) "全部楼层分组" else selected
                             onApply(
                                 patch,
-                                "已按规律给「$selected」的 ${patch.setSsids.size} 个班写入 WiFi 名"
+                                "已按规律给「$scope」的 ${patch.setSsids.size} 个班写入 WiFi 名"
                             )
                             onDismiss()
                         },

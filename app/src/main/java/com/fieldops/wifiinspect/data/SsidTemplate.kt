@@ -10,16 +10,24 @@ import java.util.Locale
  * 48 个班就能一次填完 —— 不用逐个翻对应表。
  *
  * 模板里的占位符（认大小写小写写法）：
- * | 占位符 | 展开成 | 例（班级 `2601`，在分组 `3F`，组内第 1 个） |
+ * | 占位符 | 展开成 | 例（班级 `2601`，分组 `1号楼 2层`，层内第 1 个，1号楼绑前缀 `HYZ-`） |
  * |---|---|---|
- * | `{floor}` | 班级的楼层 / 路线分组名 | `3F` |
+ * | `{floor}` | 班级的楼层 / 路线分组名原文 | `1号楼 2层` |
+ * | `{b}` | 分组拆出的**楼栋名**（1.35.0） | `1号楼` |
+ * | `{f}` | 分组拆出的**楼层名**（去掉楼栋的部分，1.35.0） | `2层` |
+ * | `{p}` | 该班楼栋**绑定的 SSID 前缀**（1.35.0） | `HYZ-` |
  * | `{code}` | 班号原文（去掉末尾「班」字） | `2601` |
  * | `{no}` | 班内序号，两位补零 | `01` |
  * | `{n}` | 班内序号，不补零 | `1` |
- * | `{idx}` | 组内序号，两位补零（按清单顺序从 01 起） | `01` |
- * | `{i}` | 组内序号，不补零 | `1` |
+ * | `{idx}` | **楼层内**序号，两位补零（同一楼层 / 路线分组的班从 01 数起） | `01` |
+ * | `{i}` | 楼层内序号，不补零 | `1` |
  *
  * 例：分组「3F」+ 模板 `HYZ-{floor}-{no}` → 3F 组的班依次得到 `HYZ-3F-01`、`HYZ-3F-02`…
+ *
+ * 1.35.0 起支持「全部楼层分组」一次生成：把设了分组的班**跨楼栋**一起套模板，
+ * `{p}` / `{b}` / `{f}` 按每个班自己的楼栋取值（前缀取楼栋绑定，`FloorPicker.parse` 拆
+ * 楼栋 / 楼层），`{idx}` / `{i}` 按楼层分组聚合重开 —— 单分组场景与原来逐组生成完全一致。
+ * 拆不出楼栋（手写路线）、没绑前缀、只设楼栋没设楼层都会在该行报原因、不产出 SSID。
  *
  * 结果逐个过 [SsidRules.validate]；同一个组里两个班生成同一个 SSID 一定是模板填错了
  * （比如只写 `HYZ-{floor}`），也标成错误、不写入，而不是悄悄覆盖掉前一个。
@@ -27,7 +35,7 @@ import java.util.Locale
 object SsidTemplate {
 
     /** 可用占位符，写在提示里。 */
-    const val TOKENS = "{floor} {code} {no} {n} {idx} {i}"
+    const val TOKENS = "{floor} {code} {no} {n} {idx} {i} {p} {b} {f}"
 
     /** 示例模板，给输入框当 placeholder。 */
     const val EXAMPLE = "HYZ-{floor}-{no}"
@@ -54,7 +62,12 @@ object SsidTemplate {
      * @param groupOf 每个班的楼层 / 分组名；模板用到 `{floor}` 而这个班没有分组时，
      *   该行报「这个班还没设楼层/分组」—— 不会把 null 拼进 SSID 里。
      */
-    fun plan(template: String, rooms: List<RoomInfo>, groupOf: (RoomInfo) -> String?): Plan {
+    fun plan(
+        template: String,
+        rooms: List<RoomInfo>,
+        presets: SchoolPresets = SchoolPresets(),
+        groupOf: (RoomInfo) -> String?
+    ): Plan {
         val raw = template.trim()
         if (raw.isEmpty()) return Plan("先填命名规律，例如 $EXAMPLE", emptyList())
 
@@ -63,10 +76,16 @@ object SsidTemplate {
         if (unknown != null) return Plan("不认识的占位符 {$unknown}，可用：$TOKENS", emptyList())
 
         val rows = ArrayList<Row>(rooms.size)
-        rooms.forEachIndexed { index, room ->
+        // {idx}/{i} 是「楼层内序号」：同一楼层 / 路线分组的班从 01 数起 ——
+        // 单分组场景和原来的整列顺序一致；「全部楼层分组」跨楼栋一次生成时每层自动重开
+        val groupCounters = HashMap<String?, Int>()
+        rooms.forEach { room ->
             val floor = RoomGroups.normalize(groupOf(room))
+            val groupIndex = (groupCounters[floor] ?: 0) + 1
+            groupCounters[floor] = groupIndex
             val digits = digitsOf(room.label)
             val no = digits?.let { (if (it.length <= 2) it else it.takeLast(2)).toIntOrNull() }
+            val selection = floor?.let { FloorPicker.parse(it, presets) }
 
             val out = StringBuilder()
             var error: String? = null
@@ -81,8 +100,35 @@ object SsidTemplate {
                         "no" -> no?.let { String.format(Locale.US, "%02d", it) }
                             .also { if (it == null) error = "班名里没有班号数字" }
                         "n" -> no?.toString().also { if (it == null) error = "班名里没有班号数字" }
-                        "idx" -> String.format(Locale.US, "%02d", index + 1)
-                        "i" -> (index + 1).toString()
+                        "idx" -> String.format(Locale.US, "%02d", groupIndex)
+                        "i" -> groupIndex.toString()
+                        // 1.35.0：{p} 楼栋绑定前缀 / {b} 楼栋名 / {f} 楼层名
+                        "p" -> when {
+                            floor == null -> null.also { error = "这个班还没设楼层/分组" }
+                            selection?.building == null ->
+                                null.also { error = "分组拆不出楼栋（手写路线取不了绑定前缀）" }
+                            else -> FloorPicker.boundPrefix(presets, floor)
+                                .also {
+                                    if (it == null) error = "楼栋「${selection?.building}」没绑 SSID 前缀"
+                                }
+                        }
+                        "b" -> when {
+                            floor == null -> null.also { error = "这个班还没设楼层/分组" }
+                            else -> selection?.building
+                                .also { if (it == null) error = "分组拆不出楼栋（手写路线）" }
+                        }
+                        "f" -> when {
+                            floor == null -> null.also { error = "这个班还没设楼层/分组" }
+                            else -> selection?.floor.also {
+                                if (it == null) {
+                                    error = if (selection?.building == null) {
+                                        "分组拆不出楼栋（手写路线）"
+                                    } else {
+                                        "这个班只设了楼栋没设楼层"
+                                    }
+                                }
+                            }
+                        }
                         else -> null
                     }
                     if (value != null) out.append(value)
@@ -121,5 +167,5 @@ object SsidTemplate {
     }
 
     private val TOKEN = Regex("\\{([A-Za-z]+)}")
-    private val KNOWN = setOf("floor", "code", "no", "n", "idx", "i")
+    private val KNOWN = setOf("floor", "code", "no", "n", "idx", "i", "p", "b", "f")
 }
