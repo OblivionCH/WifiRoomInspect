@@ -172,27 +172,39 @@ fun NetTestCard(
     // 自动归档时滚动 / 布局变化会让 captureFrame 更新，协程里要读最新的那份
     val latestCaptureFrame by rememberUpdatedState(captureFrame)
 
+    // 1.31.0：这一刻正在截图归档。结论行在裁剪范围内，归档前算出来的
+    // 「已测未归档 / 未测」会被永远印进图里，保存完 App 上却变「正常」——
+    // 所以截图期间把结论切到「归档完成后」的值（RoomVerdicts.of 的 archivingShot）
+    var archiving by remember { mutableStateOf(false) }
+
     // 1.29.0：手动 / 自动归档走同一条截图流程 —— 先滚动到卡片，再等最新的 captureFrame
     // 落定（连续两帧不再变化）才裁。原来自动归档虽然读了 latestCaptureFrame，但手动点
     // 「截图归档」时协程里直接用点击那一刻闭包捕获的旧 captureFrame：beforeCapture 把
     // 卡片滚到顶部后坐标已经变了，裁的却仍是滚动前的位置 —— 截出来的图缺上半截 / 错位
     // （现场反馈「截图还是不完整」）。
     suspend fun captureCard(): Bitmap? {
-        beforeCapture()
-        var frame = latestCaptureFrame
-        var stable = 0
-        repeat(12) {
-            withFrameNanos { }
-            val now = latestCaptureFrame
-            if (now != null && now == frame) {
-                stable++
-                if (stable >= 2) return captureRegion(view, now)
-            } else {
-                stable = 0
+        // 先切「归档中」再滚，结论文字（已测未归档 → 正常）会引起一轮重组，
+        // 下面的稳定等待会等到新文字量完坐标才裁
+        archiving = true
+        try {
+            beforeCapture()
+            var frame = latestCaptureFrame
+            var stable = 0
+            repeat(12) {
+                withFrameNanos { }
+                val now = latestCaptureFrame
+                if (now != null && now == frame) {
+                    stable++
+                    if (stable >= 2) return captureRegion(view, now)
+                } else {
+                    stable = 0
+                }
+                frame = now
             }
-            frame = now
+            return captureRegion(view, latestCaptureFrame)
+        } finally {
+            archiving = false
         }
-        return captureRegion(view, latestCaptureFrame)
     }
 
     // 自动归档（1.14.0）：进班自动测速完成后，ViewModel 把请求挂过来，这里走和
@@ -216,7 +228,7 @@ fun NetTestCard(
 
     // 八档结论：和首页格子、飞书表格共用同一份规则（RoomVerdicts.of），
     // 不是这里自己判的「正常 / 不正常」。人工标记、归档截图、测速时落盘的 SSID 都会参与。
-    val verdict = RoomVerdicts.of(record, expectedSsid)
+    val verdict = RoomVerdicts.of(record, expectedSsid, archivingShot = archiving)
     val flags = RoomVerdicts.flags(record, expectedSsid)
     val marked = record?.mark == RoomMarks.NO_SIGNAL
     val verdictColor = when (verdict.severity) {

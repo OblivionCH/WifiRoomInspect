@@ -480,19 +480,6 @@ object FloorPicker {
         return Selection()
     }
 
-    /**
-     * 只取楼栋部分（1.30.0）：分组信息显示时只到楼栋即可。
-     *
-     * 能按预设拆出楼栋（「1号楼 3楼」「1号楼」）→ 返回楼栋；
-     * 手写路线 / 纯楼层（「东楼梯」「3楼」）对不上任何预设楼栋 → 原样返回，不把内容吞掉；
-     * 空 / 全空白 → null（调用方整行不画）。
-     */
-    fun buildingOnly(group: String?, presets: SchoolPresets): String? {
-        val value = SchoolPresetRules.normalizeBuilding(group.orEmpty())
-        if (value.isEmpty()) return null
-        return parse(value, presets).building ?: value
-    }
-
     /** 某栋楼的楼层 / 房间号选项；没选楼栋或这栋楼没配子项时为空。 */
     fun options(presets: SchoolPresets, building: String?): List<String> =
         if (building.isNullOrBlank()) emptyList() else presets.floorsOf(building)

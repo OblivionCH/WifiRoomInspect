@@ -39,6 +39,33 @@ class RoomVerdictTest {
     }
 
     @Test
+    fun `正在截图归档时_结论按归档完成后的值算`() {
+        // 测了没归档的班点「截图归档」：图里的结论必须是存完之后的「正常」，
+        // 不能把归档前一瞬的「已测未归档」印进证据图里
+        val record = record(net = net(normal = true, ssid = "HYZ-2501"))
+        assertEquals(RoomVerdict.TESTED_ONLY, RoomVerdicts.of(record, "HYZ-2501"))
+        assertEquals(RoomVerdict.OK, RoomVerdicts.of(record, "HYZ-2501", archivingShot = true))
+
+        // 没测过就手点「截图归档」：存完之后是「已归档未测」
+        assertEquals(RoomVerdict.NOT_TESTED, RoomVerdicts.of(record()))
+        assertEquals(RoomVerdict.ARCHIVED_ONLY, RoomVerdicts.of(record(), archivingShot = true))
+
+        // 串网 / 网络差 / 无信号不因归档中而洗白 —— 证据没变，结论就不能变
+        assertEquals(
+            RoomVerdict.SSID_MISMATCH,
+            RoomVerdicts.of(record(net = net(normal = true, ssid = "HYZ-2503")), "HYZ-2501", archivingShot = true)
+        )
+        assertEquals(
+            RoomVerdict.SLOW,
+            RoomVerdicts.of(record(net = net(normal = false, ssid = "HYZ-2501")), "HYZ-2501", archivingShot = true)
+        )
+        assertEquals(
+            RoomVerdict.NO_SIGNAL,
+            RoomVerdicts.of(record(net = net(), shots = 1, mark = RoomMarks.NO_SIGNAL), "HYZ-2501", archivingShot = true)
+        )
+    }
+
+    @Test
     fun `连上了 AP 但公网不通`() {
         val record = record(net = net(online = false, ssid = "HYZ-2501"), shots = 1)
         assertEquals(RoomVerdict.OFFLINE, RoomVerdicts.of(record, "HYZ-2501"))

@@ -76,8 +76,9 @@ android {
         // 54 = 1.28.0：① 批量填入楼层分组里「楼层」不再是必选项 —— 选了有楼层的楼栋但不点楼层，直接按楼栋名填入（点楼层才细化成「楼栋 楼层」）；② 下方确认按钮加固 —— 新建 ModalInsets.kt （rememberModalSafeInsets：读 Dialog 的系统栏 inset，读到 0 时兜底上 28dp / 下 48dp），逐班编辑的「楼层 / 分组」选择弹窗 GroupPickDialog 从 AlertDialog 改成全屏 Dialog（内容单独滚动、底部「确定」固定 + imePadding 让开键盘），BatchGroupFillDialog / SsidRuleDialog 顶部与底部也改用自算安全边距。
         // 55 = 1.29.0：① 网络测试卡的位置信息去掉「位置 /」前缀，直接显示楼栋 / 楼层；② 截图归档统一走 captureCard()：滚动后等最新 captureFrame 连续两帧稳定再裁，修手动「截图归档」用滚动前旧坐标裁出半张图的问题。
         // 56 = 1.30.0：网络测试卡的位置 / 分组信息只到楼栋 —— 新增 FloorPicker.buildingOnly（按预设拆出楼栋，「1号楼 3楼」只显示「1号楼」；手写路线 / 纯楼层原样保留），RoomDetailScreen 传 buildingOnly(groupOf(room), presets) 给 NetTestCard。
-        versionCode = 56
-        versionName = "1.30.0"
+        // 57 = 1.31.0：① 网络测试卡的位置回退为完整分组值（与网络连接卡「楼层分组」同一值，撤销 1.30.0 的 buildingOnly）；② 修「截图归档把归档前的结论印进图里」—— RoomVerdicts.of 新增 archivingShot 参数，截图期间结论按归档完成后的值算（已测未归档→正常、未测→已归档未测），串网/网络差/无信号不因此洗白。
+        versionCode = 57
+        versionName = "1.31.0"
     }
 
     buildTypes {

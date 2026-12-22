@@ -103,16 +103,23 @@ object RoomVerdicts {
      * 4. 串网（网通了才谈得上连错班）
      * 5. 网络差
      * 6. 测了没归档（网本身没问题，只是证据没留）
+     *
+     * [archivingShot]（1.31.0）：调用方**这一刻正在截图归档**（位图还没落盘）。
+     * 结论行在归档截图的裁剪范围内，若仍按归档前算，截出来的图会永远带着
+     * 「已测未归档」，保存完 App 上却变「正常」—— 图和状态对不上。传 true
+     * 表示「这张图存完之后」的结论：hasShot 视为成立（TESTED_ONLY → OK、
+     * NOT_TESTED → ARCHIVED_ONLY），其余判定（串网 / 网络差 / 无信号）不变。
      */
     fun of(
         record: RoomRecord?,
         expectedSsid: String? = null,
-        testedSsid: String? = record?.net?.ssid
+        testedSsid: String? = record?.net?.ssid,
+        archivingShot: Boolean = false
     ): RoomVerdict {
         if (record?.mark == RoomMarks.NO_SIGNAL) return RoomVerdict.NO_SIGNAL
 
         val net = record?.net
-        val hasShot = record?.shots?.isNotEmpty() == true
+        val hasShot = record?.shots?.isNotEmpty() == true || archivingShot
         if (net == null) {
             return if (hasShot) RoomVerdict.ARCHIVED_ONLY else RoomVerdict.NOT_TESTED
         }
